@@ -8,11 +8,18 @@ license = "MIT"
 repository = "https://github.com/alanhoyle/lyst"
 
 [dependencies]
+bzip2 = "0.6.1"
+# Upgrade once a release after 0.38.0 is out (and 2 weeks old): calamine's
+# main branch fixes malformed files that make 0.38.0 exhaust memory or abort
+# (xls DIMENSIONS #807, Range::from_sparse), loop forever (ods #774), or
+# fail on whitespace in LibreOffice .ods files (#744).
+calamine = { version = "0.38.0", features = ["dates"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 infer = { version = "0.22.0", default-features = false }
+lzma-rs = "0.3.0"
 memchr = "2.8.3"
 memmap2 = "0.9.12"
 regex = "1.13.2"

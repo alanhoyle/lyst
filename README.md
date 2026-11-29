@@ -134,6 +134,20 @@ some-command | lyst
   aren't opened). Archives are recognized by their contents, not their names,
   and take priority over a preprocessor. Slow listings and opens show progress,
   and Esc cancels
+- Data files as tables, recognized by their contents:
+  - Spreadsheets (`.xlsx`, `.xls`, `.xlsb`, `.ods`, read with
+    [calamine](https://crates.io/crates/calamine)) list their sheets; Enter
+    shows one. Cells show their values (a formula's last result), dates as
+    `2024-03-04`
+  - NumPy `.npy` arrays, and `.npz` files of them (listed, like a workbook):
+    1-D arrays as a column, 2-D as rows and columns, more dimensions as a row
+    per index. Numbers, booleans, text and datetimes; not pickled objects
+  - R's `.rds` and `.RData` files (gzip, bzip2 or xz compressed, or not):
+    data frames and tibbles, matrices and vectors as tables, with factors'
+    levels, dates and `NA`; workspaces, lists and S4 objects list their
+    contents. Functions and environments are only named
+  - The `=` page describes the table: "R data.frame x: 6 rows × 5 columns".
+    A file that can't be read this way is shown as it is, with a message
 - Hex dump mode, chosen automatically for binary files
 - Encodings: UTF-8, **CP437** (real DOS box-drawing and smiley glyphs), Latin-1,
   and 7-bit (strips the high bit, for old WordStar files). Cycle with `E`

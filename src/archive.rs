@@ -25,14 +25,42 @@ pub enum Kind {
     Zip,
     Tar,
     TarGz,
+    /// A data file's parts: sheets, arrays, R objects (see `data`).
+    Data(crate::data::Kind),
 }
 
 impl Kind {
     pub fn label(self) -> &'static str {
+        use crate::data::Kind as D;
         match self {
             Kind::Zip => "zip",
             Kind::Tar => "tar",
             Kind::TarGz => "tar.gz",
+            Kind::Data(D::Book(b)) => b.label(),
+            Kind::Data(D::Npy) => "npy",
+            Kind::Data(D::Npz) => "npz",
+            Kind::Data(D::R) => "R",
+        }
+    }
+
+    /// What the listing is of, for messages: "X returns to the archive".
+    pub fn noun(self) -> &'static str {
+        use crate::data::Kind as D;
+        match self {
+            Kind::Data(D::Book(_)) => "workbook",
+            Kind::Data(D::R) => "list",
+            _ => "archive",
+        }
+    }
+
+    /// For the info page's Type.
+    pub fn describe(self) -> String {
+        use crate::data::Kind as D;
+        match self {
+            Kind::Data(D::Book(b)) => format!("{} workbook (its sheets listed; Enter opens one)", b.label()),
+            Kind::Data(D::Npz) => "npz file of NumPy arrays (listed; Enter opens one)".into(),
+            Kind::Data(D::R) => "saved R objects (listed; Enter opens one)".into(),
+            k => format!("{} archive (its contents listed; Enter opens one)", k.label()),
         }
     }
 }
@@ -46,7 +74,7 @@ pub enum Origin {
     Bytes(Arc<[u8]>),
 }
 
-trait ReadSeek: Read + Seek + Send {}
+pub(crate) trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 
 impl Origin {
@@ -54,14 +82,14 @@ impl Origin {
         Ok(Origin::File { path: path.to_path_buf(), start: 0, len: std::fs::metadata(path)?.len() })
     }
 
-    fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         match self {
             Origin::File { len, .. } => *len,
             Origin::Bytes(b) => b.len() as u64,
         }
     }
 
-    fn reader(&self) -> io::Result<Box<dyn ReadSeek + '_>> {
+    pub(crate) fn reader(&self) -> io::Result<Box<dyn ReadSeek + '_>> {
         Ok(match self {
             Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(File::open(path)?, *start, *len)?)),
             Origin::Bytes(b) => Box::new(Cursor::new(&b[..])),
@@ -148,9 +176,17 @@ pub struct Entry {
     /// The link is a hard link, whose target is a path in the archive.
     pub hard: bool,
     /// zip: index in the central directory. tar: position among entries.
-    seq: usize,
+    /// A data file's part: its position in the listing.
+    pub(crate) seq: usize,
     /// tar: where the contents start, when they're stored as is (not sparse).
     offset: Option<u64>,
+}
+
+impl Entry {
+    /// A part of a data file, the `seq`th listed.
+    pub(crate) fn part(name: &str, seq: usize) -> Entry {
+        Entry { name: name.into(), size: 0, is_dir: false, link: None, hard: false, seq, offset: None }
+    }
 }
 
 /// An archive's entries, matched to the rows of its listing.
@@ -161,6 +197,8 @@ pub struct Index {
     pub entries: Vec<Entry>,
     /// Listing line of the first entry; entries follow one per line.
     pub first_row: usize,
+    /// A data file's parts, when they're kept in memory.
+    pub parts: crate::data::Parts,
 }
 
 impl Index {
@@ -222,6 +260,7 @@ pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(
             let gz = flate2::read::MultiGzDecoder::new(reader);
             list_tar(tar::Archive::new(gz).entries()?, false, &mut out)
         }
+        Kind::Data(_) => return Err(io::Error::other("not an archive")),
     };
     match result {
         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
@@ -230,19 +269,27 @@ pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(
         Ok(()) => {}
     }
     let (text, first_row) = out.render(kind, origin.len());
-    let index = Index { kind, origin: origin.clone(), entries: out.entries, first_row };
+    let index = Index { kind, origin: origin.clone(), entries: out.entries, first_row, parts: Default::default() };
     Ok((text, index))
 }
 
-/// A file's contents, taken from an archive.
+/// A file's contents, taken from an archive, or a part of a data file.
 pub enum Contents {
     Bytes(Vec<u8>),
     /// Stored as is in a tar file on disk: this range of it.
     Range { path: PathBuf, start: u64, len: u64 },
+    /// A table converted from a data file.
+    Table(Arc<crate::data::Table>),
+    /// A listing of further parts (an R list's elements), and its index.
+    Listing(Vec<u8>, Index),
 }
 
-/// Reads the contents of `e`, an entry of the archive at `origin`.
-pub fn open(origin: &Origin, kind: Kind, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
+/// Reads the contents of `e`, an entry of the archive (or data file) `index`.
+pub fn open(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
+    let (origin, kind) = (&index.origin, index.kind);
+    if let Kind::Data(_) = kind {
+        return crate::data::open(index, e, cancel);
+    }
     let reader = Cancelable { inner: origin.reader()?, cancel };
     let bytes = match (kind, e.offset) {
         (Kind::Tar, Some(off)) => match origin {
@@ -266,6 +313,7 @@ pub fn open(origin: &Origin, kind: Kind, e: &Entry, cancel: &AtomicBool) -> io::
             let size = f.size();
             read_limited(&mut f, size)?
         }
+        (Kind::Data(_), _) => unreachable!(),
     };
     Ok(Contents::Bytes(bytes))
 }
@@ -364,7 +412,7 @@ impl Listing {
 
 /// Copies a field, showing tabs and line breaks in names as `\t`, `\n`, `\r`
 /// so they can't split the row.
-fn clean_into(out: &mut Vec<u8>, field: &[u8]) {
+pub(crate) fn clean_into(out: &mut Vec<u8>, field: &[u8]) {
     for &b in field {
         match b {
             b'\t' => out.extend_from_slice(b"\\t"),
@@ -463,9 +511,9 @@ fn list_tar<R: Read>(entries: tar::Entries<'_, R>, seekable: bool, out: &mut Lis
 
 /// A reader that fails with `Interrupted` once `cancel` is set, so a long
 /// listing or decompression stops at the next read.
-struct Cancelable<'a, R> {
-    inner: R,
-    cancel: &'a AtomicBool,
+pub(crate) struct Cancelable<'a, R> {
+    pub inner: R,
+    pub cancel: &'a AtomicBool,
 }
 
 impl<R: Read> Read for Cancelable<'_, R> {
@@ -510,8 +558,9 @@ mod tests {
     /// The contents of the entry on listing line `line`, following links.
     fn read(index: &Index, line: usize) -> Result<Vec<u8>, String> {
         let e = index.resolve(index.entry_at(line).unwrap())?;
-        match open(&index.origin, index.kind, e, &no()).map_err(|e| e.to_string())? {
+        match open(index, e, &no()).map_err(|e| e.to_string())? {
             Contents::Bytes(b) => Ok(b),
+            Contents::Table(_) | Contents::Listing(..) => unreachable!(),
             Contents::Range { path, start, len } => {
                 let mut f = File::open(path).unwrap();
                 f.seek(SeekFrom::Start(start)).unwrap();
@@ -650,7 +699,7 @@ mod tests {
         let (_, _, index) = list(&p);
         let index = index.unwrap();
         // From disk: a range of the outer file.
-        let Contents::Range { path, start, len } = open(&index.origin, index.kind, &index.entries[0], &no()).unwrap() else {
+        let Contents::Range { path, start, len } = open(&index, &index.entries[0], &no()).unwrap() else {
             panic!("a plain tar's file is read in place")
         };
         let range = Origin::File { path, start, len };
@@ -660,7 +709,7 @@ mod tests {
         // From memory: the same tar as bytes.
         let mem = Origin::Bytes(Arc::from(&tar[..]));
         let (_, mem_index) = listing(&mem, Kind::Tar, &no()).unwrap();
-        let Contents::Bytes(zip) = open(&mem, Kind::Tar, &mem_index.entries[0], &no()).unwrap() else { panic!() };
+        let Contents::Bytes(zip) = open(&mem_index, &mem_index.entries[0], &no()).unwrap() else { panic!() };
         assert_eq!(zip, inner);
     }
 

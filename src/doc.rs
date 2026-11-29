@@ -10,6 +10,8 @@ enum Data {
     /// Part of a mapped file: a file stored in a tar.
     MappedRange(Mmap, std::ops::Range<usize>),
     Owned(Vec<u8>),
+    /// A table converted from a data file, kept for reopening.
+    Shared(std::sync::Arc<[u8]>),
 }
 
 fn slice(d: &Data) -> &[u8] {
@@ -17,6 +19,7 @@ fn slice(d: &Data) -> &[u8] {
         Data::Mapped(m) => &m[..],
         Data::MappedRange(m, r) => &m[r.clone()],
         Data::Owned(v) => v,
+        Data::Shared(b) => b,
     }
 }
 
@@ -27,6 +30,11 @@ pub struct Document {
     pub filter: Option<String>,
     /// Set when this is an archive's table of contents.
     pub archive: Option<std::sync::Arc<crate::archive::Index>>,
+    /// Set when this is a table converted from a data file: how to show
+    /// it, and what it is ("R data.frame df: 3 rows × 5 columns").
+    pub table: Option<(crate::table::Format, String)>,
+    /// Why it's shown as it is though it looked like a data file.
+    pub note: Option<String>,
     path: Option<PathBuf>,
     data: Data,
     /// Byte offset of the start of every line. Always contains at least `0`.
@@ -40,6 +48,8 @@ impl Document {
             name: path.display().to_string(),
             filter: None,
             archive: None,
+            table: None,
+            note: None,
             path: Some(path.to_owned()),
             data,
             line_starts: vec![0],
@@ -53,11 +63,23 @@ impl Document {
             name: name.into(),
             filter: None,
             archive: None,
+            table: None,
+            note: None,
             path: None,
             data: Data::Owned(bytes),
             line_starts: vec![0],
         };
         d.index_from(0);
+        d
+    }
+
+    /// A table converted from a data file.
+    pub fn from_table(name: impl Into<String>, t: &crate::data::Table) -> Self {
+        let mut d = Document::from_bytes(name, Vec::new());
+        d.data = Data::Shared(t.text.clone());
+        d.line_starts = vec![0];
+        d.index_from(0);
+        d.table = Some((crate::table::Format::data(t.label), t.about.clone()));
         d
     }
 
@@ -80,7 +102,7 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, path: None, data, line_starts: vec![0] };
+        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, path: None, data, line_starts: vec![0] };
         d.index_from(0);
         Ok(d)
     }

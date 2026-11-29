@@ -1,5 +1,6 @@
 mod app;
 mod archive;
+mod data;
 mod browser;
 mod doc;
 mod encoding;
@@ -232,6 +233,9 @@ fn run_tui_entered(mut ui: Ui) -> ExitCode {
 fn install_panic_hook() {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if data::panic_contained() {
+            return; // caught, and reported as a failure to read the file
+        }
         leave_terminal();
         prev_hook(info);
     }));

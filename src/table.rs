@@ -119,6 +119,12 @@ impl Format {
         Format { wide_last: true, ..fmt(label, b'\t', false, &[b"#"], Header::First) }
     }
 
+    /// A table converted from a data file (see `data`): tab-separated,
+    /// with a header row and nothing else.
+    pub fn data(label: &'static str) -> Format {
+        fmt(label, b'\t', false, &[], Header::First)
+    }
+
     /// Widest column `k` of `n` grows.
     fn max_width(&self, k: usize, n: usize) -> usize {
         if self.wide_last && k + 1 == n { LONG_WIDTH } else { MAX_WIDTH }

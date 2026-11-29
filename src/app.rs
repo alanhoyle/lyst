@@ -54,8 +54,11 @@ DISPLAY
                             chr2 before chr10; again for file order
   P                         (table view) pin the first column (on by default)
 
-ARCHIVES (zip, tar, tar.gz: their contents are listed)
-  Up / Down, PgUp / PgDn    select a file in the listing
+ARCHIVES AND DATA FILES
+  zip, tar and tar.gz archives list their contents; spreadsheets (xlsx,
+  xls, xlsb, ods) their sheets; .npz files their arrays; .RData files and
+  R lists their objects. A single sheet, array or R object is a table.
+  Up / Down, PgUp / PgDn    select an entry in the listing
   Enter or double-click     view it (an archive inside opens as a listing)
   X or Esc                  back to the listing
 
@@ -186,20 +189,41 @@ impl Source {
                 Ok(Document::from_bytes("<stdin>", v).filtered(filter))
             }
             Source::Path(p) => {
+                let mut note = None;
                 if let Ok(origin) = crate::archive::Origin::file(p)
-                    && let Some(d) = archive_listing(&p.display().to_string(), &origin)?
+                    && let Some(d) = archive_listing(&p.display().to_string(), &origin, &mut note)?
                 {
                     return Ok(d);
                 }
-                load_file(p)
+                let mut d = load_file(p)?;
+                d.note = note;
+                Ok(d)
             }
         }
     }
 }
 
-/// The table of contents of the archive at `origin`, or None if it isn't
-/// one (or turns out not to be readable as one). Fails only if canceled.
-fn archive_listing(name: &str, origin: &crate::archive::Origin) -> io::Result<Option<Document>> {
+/// A data file's table, or the listing of its parts or of an archive's
+/// contents, for the file at `origin`. None if it's none of these (or
+/// turns out not to be readable as one), with `note` saying why when it
+/// looked like a data file. Fails only if canceled.
+fn archive_listing(name: &str, origin: &crate::archive::Origin, note: &mut Option<String>) -> io::Result<Option<Document>> {
+    use crate::data::{Book, Kind};
+    if let Some(kind) = crate::data::detect(origin) {
+        let (o, n) = (origin.clone(), name.to_string());
+        let loaded = crate::preprocess::with_progress("Reading", name, move |cancel| crate::data::load(&o, kind, &n, cancel))?;
+        match loaded {
+            Ok(c) => {
+                if let Some(d) = data_document(name, c) {
+                    return Ok(Some(d));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+            // Other OLE files (Word, Outlook) look like .xls at first.
+            Err(_) if kind == Kind::Book(Book::Xls) => {}
+            Err(e) => *note = Some(format!("Showing the file as it is: {e}")),
+        }
+    }
     let Some(kind) = crate::archive::detect(origin) else { return Ok(None) };
     let o = origin.clone();
     let listed = crate::preprocess::with_progress("Listing", name, move |cancel| crate::archive::listing(&o, kind, cancel))?;
@@ -211,6 +235,28 @@ fn archive_listing(name: &str, origin: &crate::archive::Origin) -> io::Result<Op
         }
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
         Err(_) => Ok(None),
+    }
+}
+
+/// Whether a file taken out of an archive might be an archive or data file
+/// itself, judged by its first bytes, before copying it to check properly.
+fn might_contain(b: &[u8]) -> bool {
+    let head = &b[..b.len().min(1024)];
+    crate::archive::detect(&crate::archive::Origin::Bytes(head.into())).is_some() || crate::data::might_be(head)
+}
+
+/// The document for a table or listing read from a data file.
+fn data_document(name: &str, c: crate::archive::Contents) -> Option<Document> {
+    use crate::archive::Contents;
+    match c {
+        Contents::Table(t) => Some(Document::from_table(name, &t)),
+        Contents::Listing(text, index) => {
+            let mut d = Document::from_bytes(name, text);
+            d.archive = Some(std::sync::Arc::new(index));
+            Some(d)
+        }
+        Contents::Bytes(b) => Some(Document::from_bytes(name, b)),
+        Contents::Range { .. } => None,
     }
 }
 
@@ -279,9 +325,10 @@ impl View {
         let ansi = opts.ansi && doc.has_ansi();
         // A preprocessor may have laid the table out already (lesspipe runs
         // csvlook on .csv.gz); only add our own if the separator survived.
-        let named = match &doc.archive {
-            Some(a) => Some(Format::listing(a.kind.label())),
-            None => Format::for_name(&doc.name)
+        let named = match (&doc.archive, &doc.table) {
+            (Some(a), _) => Some(Format::listing(a.kind.label())),
+            (None, Some((f, _))) => Some(*f),
+            (None, None) => Format::for_name(&doc.name)
                 .filter(|f| doc.filter.is_none() || Format::sniff(doc).is_some_and(|s| s.same_separator(f))),
         };
         let table = match named {
@@ -400,6 +447,7 @@ impl App {
         if app.view.hex && !app.opts.hex {
             app.flash("Binary file: showing hex (H to toggle)");
         }
+        app.show_note();
         if app.opts.follow {
             app.go_end();
         }
@@ -427,7 +475,18 @@ impl App {
 
     /// What's being viewed when there's no file path for it.
     fn pathless(&self) -> &'static str {
-        if self.stack.is_empty() { "Standard input" } else { "A file inside an archive" }
+        match self.stack.last().and_then(|(d, _)| d.archive.as_ref()).map(|a| a.kind) {
+            None if self.stack.is_empty() => "Standard input",
+            Some(crate::archive::Kind::Data(_)) => "A part of a data file",
+            _ => "A file inside an archive",
+        }
+    }
+
+    /// Says why a file that looked like a data file is shown as it is.
+    fn show_note(&mut self) {
+        if let Some(n) = self.doc.note.clone() {
+            self.error(n);
+        }
     }
 
     fn open_browser(&mut self) {
@@ -500,6 +559,7 @@ impl App {
                 self.doc = doc;
                 self.invalidate_layout();
                 self.goto_line(line);
+                self.show_note();
                 if self.message.is_none() {
                     self.flash(format!("Reloaded {}", self.doc.name));
                 }
@@ -792,7 +852,9 @@ impl App {
         );
         row("Encoding", format!("{} (E cycles)", self.opts.encoding.label()));
         let kind = if let Some(a) = &doc.archive {
-            format!("{} archive (its contents listed; Enter opens one)", a.kind.label())
+            a.kind.describe()
+        } else if let Some((_, about)) = &doc.table {
+            about.clone()
         } else if doc.looks_binary() {
             "binary".to_string()
         } else if let Some(t) = &view.table {
@@ -1134,13 +1196,16 @@ impl App {
             Some(d) => d.base.name.clone(),
             None => self.doc.name.clone(),
         };
+        let noun = index.kind.noun();
         let name = format!("{listing_name}/{}", entry.name.trim_start_matches('/'));
-        let (origin, kind, e) = (index.origin.clone(), index.kind, entry.clone());
-        let opened = crate::preprocess::with_progress("Opening", &entry.name, move |c| crate::archive::open(&origin, kind, &e, c));
+        let (idx, e) = (index.clone(), entry.clone());
+        let opened = crate::preprocess::with_progress("Opening", &entry.name, move |c| crate::archive::open(&idx, &e, c));
+        let mut note = None;
         let doc = opened.and_then(|r| r).and_then(|contents| match contents {
-            Contents::Bytes(b) if crate::archive::detect(&Origin::Bytes(b[..b.len().min(1024)].into())).is_some() => {
+            Contents::Bytes(b) if index.kind.noun() == "archive" && might_contain(&b) => {
                 let origin = Origin::Bytes(b.into());
-                Ok(archive_listing(&name, &origin)?.unwrap_or_else(|| {
+                let found = archive_listing(&name, &origin, &mut note)?;
+                Ok(found.unwrap_or_else(|| {
                     let Origin::Bytes(b) = origin else { unreachable!() };
                     Document::from_bytes(name.clone(), b.to_vec())
                 }))
@@ -1148,26 +1213,29 @@ impl App {
             Contents::Bytes(b) => Ok(Document::from_bytes(name.clone(), b)),
             Contents::Range { path, start, len } => {
                 let origin = Origin::File { path: path.clone(), start, len };
-                match archive_listing(&name, &origin)? {
+                match archive_listing(&name, &origin, &mut note)? {
                     Some(d) => Ok(d),
                     None => Document::open_range(name.clone(), &path, start, len),
                 }
             }
+            c => Ok(data_document(&name, c).expect("a table or listing")),
         });
-        let doc = match doc {
+        let mut doc = match doc {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return self.flash("Canceled"),
             Err(e) => return self.error(format!("{}: {e}", entry.name)),
         };
+        doc.note = note;
         let view = View::new(&doc, &self.opts);
         let outer = (std::mem::replace(&mut self.doc, doc), std::mem::replace(&mut self.view, view));
         self.stack.push(outer);
         self.invalidate_layout();
         if self.view.hex && !self.opts.hex {
-            self.flash("Binary file: showing hex (H to toggle) · X returns to the archive");
+            self.flash(format!("Binary file: showing hex (H to toggle) · X returns to the {noun}"));
         } else {
-            self.flash(format!("{} · X returns to the archive", entry.name));
+            self.flash(format!("{} · X returns to the {noun}", entry.name));
         }
+        self.show_note();
     }
 
     /// X or Esc inside an archive: back to the listing, as it was left.
@@ -1210,6 +1278,7 @@ impl App {
         self.cur = idx;
         self.invalidate_layout();
         self.flash(format!("File {} of {}: {}", idx + 1, self.slots.len(), self.doc.name));
+        self.show_note();
     }
 
     /// Called periodically; reloads the file in follow mode.
@@ -2450,6 +2519,76 @@ mod tests {
             a.on_key(key('x'));
             assert!(a.quit, "X in the listing itself exits as usual");
         }
+    }
+
+    #[test]
+    fn data_files_open_as_tables_and_listings() {
+        // A workbook lists its sheets; Enter shows one as a table.
+        for path in ["samples/study.xlsx", "samples/study.ods"] {
+            let mut a = archive_app(std::path::Path::new(path));
+            assert!(a.doc.archive.is_some(), "{path}");
+            assert!(screen(&mut a).iter().any(|r| r.contains("workbook: 2 sheets")), "{path}");
+            assert_eq!(a.view.row, Some(2));
+            a.on_key(code(KeyCode::Enter));
+            assert_eq!(a.doc.name, format!("{path}/Samples"));
+            let t = a.view.table.as_ref().expect("a table");
+            assert_eq!(t.column_starts().len(), 5, "{path}");
+            assert!(matches!(&a.message, Some((m, false)) if m.contains("X returns to the workbook")), "{:?}", a.message);
+            let rows = screen(&mut a);
+            assert!(rows.iter().any(|r| r.contains("S1") && r.contains("2024-03-04") && r.contains("TRUE")), "{rows:#?}");
+            a.on_key(key('='));
+            let info = a.info_lines().join("\n");
+            assert!(info.contains("sheet “Samples”: 6 rows × 5 columns"), "{info}");
+            a.on_key(code(KeyCode::Esc));
+            a.on_key(key('x'));
+            assert!(a.doc.archive.is_some() && !a.quit, "{path}: back to the sheets");
+            a.on_key(code(KeyCode::Down));
+            a.on_key(code(KeyCode::Enter));
+            assert_eq!(a.doc.name, format!("{path}/Counts"));
+        }
+
+        // One table opens directly.
+        let a = archive_app(std::path::Path::new("samples/samples.rds"));
+        assert!(a.doc.archive.is_none() && a.view.table.is_some());
+        assert!(a.info_lines().iter().any(|l| l.contains("R data.frame x: 6 rows × 5 columns")));
+        let a = archive_app(std::path::Path::new("samples/counts.npy"));
+        assert_eq!(a.view.table.as_ref().unwrap().column_starts().len(), 6);
+        assert!(a.current_path().is_some(), "still the file on disk, for O, V and Y");
+
+        // Arrays in an .npz, and an .npz in a zip.
+        let mut a = archive_app(std::path::Path::new("samples/study.npz"));
+        for _ in 0..4 {
+            a.on_key(code(KeyCode::Down));
+        }
+        a.on_key(code(KeyCode::Enter));
+        assert_eq!(a.doc.name, "samples/study.npz/replicates");
+        assert!(a.doc.bytes().starts_with(b"index\t0\t1\t2\t3\n0, 0\t0\t1\t2\t3\n"));
+        let dir = std::env::temp_dir().join(format!("lyst-data-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let outer = dir.join("outer.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&outer).unwrap());
+        z.start_file("study.xlsx", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, &std::fs::read("samples/study.xlsx").unwrap()).unwrap();
+        z.finish().unwrap();
+        let mut a = archive_app(&outer);
+        a.on_key(code(KeyCode::Enter));
+        assert!(a.doc.archive.as_ref().is_some_and(|i| i.kind.noun() == "workbook"), "a workbook inside a zip is listed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_data_files_are_shown_as_they_are() {
+        let dir = std::env::temp_dir().join(format!("lyst-bad-data-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("objects.npy");
+        let mut b = b"\x93NUMPY\x01\x00\x46\x00".to_vec();
+        b.extend(format!("{:<69}\n", "{'descr': '|O', 'fortran_order': False, 'shape': (1,), }").as_bytes());
+        b.extend([0x80, 0x04, 0x95]);
+        std::fs::write(&p, &b).unwrap();
+        let a = archive_app(&p);
+        assert!(a.view.hex && a.view.table.is_none());
+        assert!(matches!(&a.message, Some((m, true)) if m.contains("can't show NumPy arrays of type |O")), "{:?}", a.message);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A sample file as stored in the sample archives: with LF line endings,

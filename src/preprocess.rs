@@ -226,7 +226,8 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
 
 /// Runs `work` on a thread, showing the same progress as a slow
 /// preprocessor. Esc or Ctrl-C sets the flag `work` is given and returns
-/// an `Interrupted` error once `work` notices it and returns.
+/// an `Interrupted` error once `work` notices it and returns, or after a
+/// second if it doesn't.
 pub fn with_progress<T: Send + 'static>(
     label: &str,
     name: &str,
@@ -247,7 +248,13 @@ pub fn with_progress<T: Send + 'static>(
         progress.show(label, name, elapsed);
         if wait_for_cancel(Duration::from_millis(50)) {
             cancel.store(true, Ordering::Relaxed);
-            let _ = handle.join();
+            // Most work stops at its next read. Work that doesn't (a
+            // spreadsheet reader looping on a malformed file) is left to
+            // finish, or not, on its own: the thread is detached.
+            let gave_up = Instant::now() + Duration::from_secs(1);
+            while !handle.is_finished() && Instant::now() < gave_up {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             progress.clear();
             return Err(canceled_error());
         }

@@ -13,7 +13,7 @@ turned to AI tools to build my own.
 > requests and feedback, not written line by line by hand. It has an automated
 > test suite and is built and tested on Linux, macOS, and Windows.
 
-![lyst browsing the sample files: a CSV and a VCF in table view, filtering and sorting, Rust syntax highlighting and the hex view, then a VCF opened from inside a tar.gz](demo/lyst.gif)
+![lyst browsing the sample files: a CSV in table view, sorted; a gzipped VCF filtered and sorted; an Excel workbook's sheet and a BAM file as tables; Rust syntax highlighting and the hex view; then a VCF opened from inside a tar.gz](demo/lyst.gif)
 
 _Recorded with [VHS](https://github.com/charmbracelet/vhs) from
 [demo/demo.tape](demo/demo.tape); rerun `vhs demo/demo.tape` to recreate after

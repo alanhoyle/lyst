@@ -21,7 +21,7 @@ Set PlaybackSpeed 1.0
 # recording looks the same on every machine. The samples are copied to a
 # neutral directory so the status bar doesn't show the recorder's own paths.
 Hide
-Type "export PATH=$PWD/target/release:$PATH LYST_OPEN= PS1='$ '; rm -rf /tmp/lyst-demo; mkdir /tmp/lyst-demo; cp -R samples /tmp/lyst-demo/; cd /tmp/lyst-demo; clear"
+Type "export PATH=$PWD/target/release:$PATH LYST_OPEN= PS1='$ '; rm -rf /tmp/lyst-demo; mkdir /tmp/lyst-demo; cp -R samples /tmp/lyst-demo/; cd /tmp/lyst-demo; gzip samples/variants.vcf; clear"
 Enter
 Show
 
@@ -54,10 +54,11 @@ Sleep 700ms
 Right
 Sleep 1.5s
 
-# Back to the list, then a VCF: metadata as plain text, header pinned.
+# Back to the list, then a gzipped VCF, decompressed by lyst itself:
+# metadata as plain text, header pinned.
 Type "x"
 Sleep 800ms
-Type "/var"
+Type "/variants.v"
 Sleep 800ms
 Enter
 Sleep 2.5s
@@ -84,6 +85,28 @@ Sleep 800ms
 Type "<"
 Sleep 2.2s
 
+# A spreadsheet lists its sheets; Enter opens one as a table.
+Type "x"
+Sleep 800ms
+Type "/study.x"
+Sleep 800ms
+Enter
+Sleep 2s
+Enter
+Sleep 2.5s
+Type "x"
+Sleep 1s
+Type "x"
+Sleep 800ms
+
+# A BAM file shows as a SAM table, read with noodles.
+Type "/reads.b"
+Sleep 800ms
+Enter
+Sleep 2.5s
+PageDown
+Sleep 1.5s
+
 # Syntax highlighting, toggled with S; H shows a hex dump.
 Type "x"
 Sleep 800ms
@@ -91,16 +114,14 @@ Type "/peaks.r"
 Sleep 800ms
 Enter
 Sleep 2.5s
-PageDown
-Sleep 1.5s
-Type "s"
-Sleep 1.5s
 Type "s"
 Sleep 1.2s
-Type "H"
-Sleep 2.2s
-Type "H"
+Type "s"
 Sleep 1s
+Type "H"
+Sleep 2s
+Type "H"
+Sleep 800ms
 
 # An archive lists its contents; Enter views a file inside, X goes back.
 Type "x"

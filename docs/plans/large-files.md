@@ -7,11 +7,11 @@ Status: **deferred** (planned November 2026, not started).
 A 5 GB `calls.vcf.gz` that decompresses to 40 GB can't be viewed well
 today:
 
-- lyst has no decompression of its own. A `.gz` opens through a
-  `LESSOPEN`/`LYST_OPEN` preprocessor (e.g. `lesspipe.sh`), and lyst reads
-  all of the preprocessor's output into memory before showing anything.
-  That means 40 GB of RAM and a wait for the whole file.
-- Without a preprocessor, the file opens as gzip bytes in hex view.
+- lyst decompresses gzip, bgzip, bzip2, xz and zstd itself
+  (`src/compress.rs`), but all at once into memory before showing anything,
+  and only up to 1 GB (`MAX_OUTPUT`); past that, it shows the first 1 GB
+  with a note. A 40 GB file can't be seen past that point, and even 1 GB
+  means a wait and that much RAM.
 - Even uncompressed files keep one 8-byte entry per line in the line index.
   For 100 million lines that's about 800 MB, although the file itself is
   memory-mapped.
@@ -83,10 +83,10 @@ Tests: the existing suite passes unchanged, plus `Document` tests for:
 Almost every real `.vcf.gz` is bgzip-compressed, because tabix and
 bcftools require it.
 
-1. **Detection by content, not name.** A bgzip file is gzip
-   (`1f 8b 08`, FLG with FEXTRA) with a `BC` extra subfield in each block
-   header. Such files skip the preprocessor, which would decompress all of
-   them into memory.
+1. **Detection by content, not name.** Done: `compress::detect` tells
+   bgzip (`Codec::Bgzf`) from plain gzip by the `BC` extra subfield. What
+   remains is to read such files lazily instead of through
+   `compress::unpack`.
 2. **Block map.** Each header's `BSIZE` gives the block's compressed size.
    The block's last 4 bytes (`ISIZE`) give its uncompressed size, at most
    64 KB. Scanning only those gives each block's offset in both the
@@ -134,8 +134,8 @@ numbers in the README.
 Plain gzip has no blocks, so it can't be read from the middle. Options,
 simplest first:
 
-- **(a) Today's behavior.** Preprocessor output goes into memory. Fine for
-  small files; keep it as the default.
+- **(a) Today's behavior.** Decompressed into memory, up to 1 GB. Fine
+  for small files; keep it as the default.
 - **(b) Temporary file.** Decompress to a temporary file and memory-map it,
   after checking free disk space and deleting it on exit.
 - **(c) zran-style resume points.** One background pass that saves a resume

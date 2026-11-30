@@ -23,6 +23,7 @@ lzma-rs = "0.3.0"
 memchr = "2.8.3"
 memmap2 = "0.9.12"
 regex = "1.13.2"
+ruzstd = "0.9.1"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "plist-load", "regex-fancy", "yaml-load"] }
 tar = { version = "0.4.46", default-features = false }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }

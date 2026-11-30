@@ -92,19 +92,43 @@ some-command | lyst
 - Input preprocessors, compatible with less's `LESSOPEN`/`LESSCLOSE`
   (`LYST_OPEN`/`LYST_CLOSE` take precedence; `--no-preprocess` disables).
   Supports `|cmd %s`, `||cmd %s`, the `|-` stdin variants, and the
-  replacement-file form. Works with `lesspipe` to view archives, PDFs,
-  compressed files, etc. The preprocessor's name appears in the status bar
-- Table view for delimited text, on automatically for `.csv`, `.tsv`, and the
-  tab-separated bioinformatics formats VCF, BED (and bedGraph/narrowPeak),
-  GTF/GFF and SAM, including compressed ones like `calls.vcf.gz` opened through
-  a preprocessor. `D` toggles it for any file, guessing the separator (tab,
-  comma, semicolon or `|`). Columns line up and get alternating colors (`S`
-  toggles them), ←/→ select a column, scrolling to it as needed, and the header
-  row stays pinned at the top as you scroll. Metadata lines (`##` in VCF, `@` in
-  SAM, `track`/`browser` in BED) are shown as plain text, and the `#CHROM` or
-  `#chrom` line is used as the header. Fields wider than 40 columns are cut off
-  with `…`. CSV quoting is handled within a line, but a quoted field containing
-  a line break ends the row there. The first column stays in view as you scroll
+  replacement-file form. Works with `lesspipe` to view PDFs, Word documents,
+  etc. The preprocessor's name appears in the status bar
+- Compressed files (gzip, bgzip, bzip2, xz and zstd) are decompressed by lyst
+  itself, recognized by their contents, from files, standard input, or inside
+  archives. `calls.vcf.gz` opens in table view, `project.tar.xz` as an archive
+  listing, and `counts.npy.gz` as a table. The codec shows in the status bar
+  and on the `=` page. They're decompressed into memory before being shown, up
+  to 1 GB; past that the first 1 GB is shown, with a message. Damaged or
+  truncated files show as much as can be decompressed. This takes priority
+  over a preprocessor, except when the decompressed contents are binary (a
+  `.pdf.gz`, say), which the preprocessor gets if it takes them. Follow mode
+  isn't available for compressed files
+- Table view for delimited text, on automatically (compressed too, like
+  `calls.vcf.gz`) for:
+  - `.csv`, `.tsv` and `.tab`
+  - VCF, SAM, GTF and GFF
+  - BED, bedGraph, narrowPeak, broadPeak and BEDPE
+  - PAF (minimap2), PSL (BLAT), BLAST tabular output (`.m8`, `.blast6`,
+    `.outfmt6`), FASTA/FASTQ indexes (`.fai`), genePred and refFlat
+  - MAF mutation annotation files (but not `##maf` multiple alignments)
+  - Matrix Market `.mtx`, with its line of dimensions pinned at the top
+  - output files named by their tools: 10x Genomics' `features.tsv`,
+    `genes.tsv` and `barcodes.tsv`, featureCounts (recognized by its first
+    line), salmon's `quant.sf`, RSEM's `.genes.results`/`.isoforms.results`,
+    and STAR's `SJ.out.tab` and `ReadsPerGene.out.tab`
+
+  `D` toggles it for any file, guessing the separator (tab, comma, semicolon or
+  `|`). Columns line up and get alternating colors (`S` toggles them), ←/→
+  select a column, scrolling to it as needed, and the header row stays pinned
+  at the top as you scroll. The status bar names the selected column: from the
+  file's header line, or else from the format's specification for files
+  without one (`QNAME`, `FLAG`, ... in SAM; `qname`, `qlen`, ... in PAF).
+  Metadata lines (`##` in VCF, `@` in SAM, `track`/`browser` in BED,
+  `psLayout` in PSL, `%` in Matrix Market) are shown as plain text, and the
+  `#CHROM` or `#chrom` line is used as the header. Fields wider than 40
+  columns are cut off with `…`. CSV quoting is handled within a line, but a
+  quoted field containing a line break ends the row there. The first column stays in view as you scroll
   right (`P` toggles). `<` and `>` sort the rows by the selected column (←/→
   move the selection, shown highlighted in the header), descending or ascending:
   numbers by value, and text naturally, so `chr2` comes before `chr10`
@@ -123,7 +147,8 @@ some-command | lyst
 - Single-key LIST-style commands: `F` find, `A` again, `L` go to line, `w` wrap,
   `H` hex, `X` exit, `h` help; vi-style `j`/`k`/`g`/`G`/`/`/`n`/`N` also work
 - Literal or regex search (`R`), smart case, match highlighting, wraps around
-- Zip, tar and tar.gz archives show their table of contents, like `unzip -l` or
+- Zip and tar archives (plain or compressed: `.tar.gz`, `.tar.bz2`,
+  `.tar.xz`, `.tar.zst`) show their table of contents, like `unzip -l` or
   `tar -tvf`: a table of mode, owner, size, compressed size (zip), date and
   name, so `<`/`>` sort it and `&` filters it. Up/Down select a file and Enter
   (or a double-click) views it, with highlighting and table view as usual; `X`
@@ -131,7 +156,8 @@ some-command | lyst
   too. Only the chosen file is read: in place from a tar (instant, any size),
   decompressed on its own from a zip, and from a `.tar.gz` by decompressing up
   to it (about 1 GB of contents a second; files over 1 GB from a zip or tar.gz
-  aren't opened). Archives are recognized by their contents, not their names,
+  aren't opened). Other compressed tars are decompressed whole when opened,
+  like any compressed file. Archives are recognized by their contents, not their names,
   and take priority over a preprocessor. Slow listings and opens show progress,
   and Esc cancels
 - Data files as tables, recognized by their contents:

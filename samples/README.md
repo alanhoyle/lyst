@@ -22,8 +22,8 @@ The two source files are real programs that work on the data files here:
 Press `S` to toggle highlighting, or try `--theme` with a name from
 `lyst --list-themes`.
 
-`gzip -k samples/variants.vcf` makes a compressed copy to try with a
-`LESSOPEN`/`LYST_OPEN` preprocessor such as lesspipe.
+`gzip -k samples/variants.vcf` (or `bzip2`, `xz`, `zstd`, `bgzip`) makes a
+compressed copy, which lyst decompresses itself and shows as a table.
 
 The data files are written by the formats' own Python writers (NumPy, pandas
 with openpyxl and odfpy, pyreadr) with `samples/make-data-samples.py`; its

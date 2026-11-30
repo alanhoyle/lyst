@@ -186,12 +186,24 @@ impl Source {
                 let mut v = Vec::new();
                 io::stdin().lock().read_to_end(&mut v)?;
                 let (v, filter) = crate::preprocess::stdin(v)?;
+                if filter.is_none() && crate::compress::detect(&v).is_some() {
+                    let shared: std::sync::Arc<[u8]> = v.into();
+                    let mut note = None;
+                    if let Some(d) =
+                        decompressed("<stdin>", &crate::archive::Origin::Bytes(shared.clone()), None, &mut note)?
+                    {
+                        return Ok(d);
+                    }
+                    let mut d = Document::from_shared("<stdin>", shared);
+                    d.note = note;
+                    return Ok(d);
+                }
                 Ok(Document::from_bytes("<stdin>", v).filtered(filter))
             }
             Source::Path(p) => {
                 let mut note = None;
                 if let Ok(origin) = crate::archive::Origin::file(p)
-                    && let Some(d) = archive_listing(&p.display().to_string(), &origin, &mut note)?
+                    && let Some(d) = special(&p.display().to_string(), &origin, Some(p), &mut note)?
                 {
                     return Ok(d);
                 }
@@ -201,6 +213,77 @@ impl Source {
             }
         }
     }
+}
+
+/// What lyst shows in place of the bytes at `origin` itself, if anything:
+/// a data file's table, a listing of its parts or of an archive, or a
+/// compressed file's contents. `path` is the file's, if it's one, for the
+/// input preprocessor. See `archive_listing` for `note`.
+fn special(
+    name: &str,
+    origin: &crate::archive::Origin,
+    path: Option<&Path>,
+    note: &mut Option<String>,
+) -> io::Result<Option<Document>> {
+    if let Some(d) = archive_listing(name, origin, note)? {
+        return Ok(Some(d));
+    }
+    if note.is_some() {
+        return Ok(None);
+    }
+    decompressed(name, origin, path, note)
+}
+
+/// A compressed file's contents: a table or listing if it holds a data
+/// file or an archive, else the decompressed bytes. None if it isn't
+/// compressed or can't be decompressed (with `note` saying why). If it
+/// holds something binary, a preprocessor gets the file instead, if it
+/// takes it: lesspipe can show a `.pdf.gz` as text, say.
+fn decompressed(
+    name: &str,
+    origin: &crate::archive::Origin,
+    path: Option<&Path>,
+    note: &mut Option<String>,
+) -> io::Result<Option<Document>> {
+    use crate::compress;
+    let head = origin.reader().map(|mut r| crate::data::read_up_to(&mut r, 64)).unwrap_or_default();
+    let Some(codec) = compress::detect(&head) else { return Ok(None) };
+    let o = origin.clone();
+    let unpacked = crate::preprocess::with_progress("Decompressing", name, move |cancel| {
+        compress::unpack(&o, codec, compress::MAX_OUTPUT, cancel)
+    })?;
+    let u = match unpacked {
+        Ok(u) => u,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+        Err(e) => {
+            *note = Some(format!("Showing the file as it is: {e}"));
+            return Ok(None);
+        }
+    };
+    let mark = |mut d: Document, inner_note: Option<String>| {
+        d.compressed = Some((codec, origin.len()));
+        d.note = inner_note.or_else(|| u.note.clone());
+        Some(d)
+    };
+    let mut doc = if might_contain(&u.bytes) {
+        let shared: std::sync::Arc<[u8]> = u.bytes.into();
+        let mut inner_note = None;
+        if let Some(d) = archive_listing(name, &crate::archive::Origin::Bytes(shared.clone()), &mut inner_note)? {
+            return Ok(mark(d, inner_note));
+        }
+        Document::from_shared(name, shared)
+    } else {
+        Document::from_bytes(name, u.bytes)
+    };
+    if doc.looks_binary()
+        && let Some(p) = path
+        && let Some((bytes, filter)) = crate::preprocess::file(p)?
+    {
+        return Ok(Some(Document::from_bytes(name, bytes).filtered(Some(filter))));
+    }
+    doc.compressed = Some((codec, origin.len()));
+    doc.note = u.note;
+    Ok(Some(doc))
 }
 
 /// A data file's table, or the listing of its parts or of an archive's
@@ -242,7 +325,9 @@ fn archive_listing(name: &str, origin: &crate::archive::Origin, note: &mut Optio
 /// itself, judged by its first bytes, before copying it to check properly.
 fn might_contain(b: &[u8]) -> bool {
     let head = &b[..b.len().min(1024)];
-    crate::archive::detect(&crate::archive::Origin::Bytes(head.into())).is_some() || crate::data::might_be(head)
+    crate::archive::detect(&crate::archive::Origin::Bytes(head.into())).is_some()
+        || crate::data::might_be(head)
+        || crate::compress::detect(head).is_some()
 }
 
 /// The document for a table or listing read from a data file.
@@ -328,7 +413,7 @@ impl View {
         let named = match (&doc.archive, &doc.table) {
             (Some(a), _) => Some(Format::listing(a.kind.label())),
             (None, Some((f, _))) => Some(*f),
-            (None, None) => Format::for_name(&doc.name)
+            (None, None) => Format::for_doc(doc)
                 .filter(|f| doc.filter.is_none() || Format::sniff(doc).is_some_and(|s| s.same_separator(f))),
         };
         let table = match named {
@@ -575,7 +660,7 @@ impl App {
             self.flash("Text view");
             return self.normalize();
         }
-        let Some(format) = Format::for_name(&self.doc.name).or_else(|| Format::sniff(&self.doc)) else {
+        let Some(format) = Format::for_doc(&self.doc).or_else(|| Format::sniff(&self.doc)) else {
             return self.error("No columns found (looked for tab, comma, semicolon and | separators)");
         };
         self.view.hex = false;
@@ -835,6 +920,14 @@ impl App {
         }
         if let Some(f) = &doc.filter {
             row("Preprocessor", format!("{f} ({} bytes of output)", doc.len()));
+        }
+        if let Some((codec, packed)) = doc.compressed {
+            let size = crate::compress::size;
+            if doc.archive.is_none() && doc.table.is_none() {
+                row("Compression", format!("{}, {} → {}", codec.label(), size(packed), size(doc.len() as u64)));
+            } else {
+                row("Compression", format!("{}, {}", codec.label(), size(packed)));
+            }
         }
         let lines = doc.line_count();
         row("Lines", lines.to_string());
@@ -1204,7 +1297,7 @@ impl App {
         let doc = opened.and_then(|r| r).and_then(|contents| match contents {
             Contents::Bytes(b) if index.kind.noun() == "archive" && might_contain(&b) => {
                 let origin = Origin::Bytes(b.into());
-                let found = archive_listing(&name, &origin, &mut note)?;
+                let found = special(&name, &origin, None, &mut note)?;
                 Ok(found.unwrap_or_else(|| {
                     let Origin::Bytes(b) = origin else { unreachable!() };
                     Document::from_bytes(name.clone(), b.to_vec())
@@ -1213,7 +1306,7 @@ impl App {
             Contents::Bytes(b) => Ok(Document::from_bytes(name.clone(), b)),
             Contents::Range { path, start, len } => {
                 let origin = Origin::File { path: path.clone(), start, len };
-                match archive_listing(&name, &origin, &mut note)? {
+                match special(&name, &origin, None, &mut note)? {
                     Some(d) => Ok(d),
                     None => Document::open_range(name.clone(), &path, start, len),
                 }
@@ -1225,7 +1318,7 @@ impl App {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return self.flash("Canceled"),
             Err(e) => return self.error(format!("{}: {e}", entry.name)),
         };
-        doc.note = note;
+        doc.note = note.or(doc.note);
         let view = View::new(&doc, &self.opts);
         let outer = (std::mem::replace(&mut self.doc, doc), std::mem::replace(&mut self.view, view));
         self.stack.push(outer);
@@ -1673,6 +1766,9 @@ impl App {
         if self.doc.filter.is_some() {
             return self.error("Can't follow preprocessed input");
         }
+        if self.doc.compressed.is_some() {
+            return self.error("Can't follow a compressed file");
+        }
         if self.doc.archive.is_some() || !self.stack.is_empty() {
             return self.error("Can't follow an archive or a file inside one");
         }
@@ -2109,6 +2205,9 @@ impl App {
         }
         if let Some(f) = &self.doc.filter {
             flags.insert(0, f);
+        }
+        if let Some((codec, _)) = self.doc.compressed {
+            flags.insert(0, codec.label());
         }
         if self.opts.follow {
             flags.push("FOLLOW");

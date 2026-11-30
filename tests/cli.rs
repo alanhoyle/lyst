@@ -145,3 +145,82 @@ fn preprocessor_output_replaces_file_contents() {
     assert_eq!(run(c, b"quiet\n").stdout, b"QUIET\n");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+fn gzip(b: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(b).unwrap();
+    e.finish().unwrap()
+}
+
+#[test]
+fn compressed_files_are_decompressed() {
+    let d = scratch("unpack");
+    let text = b"#CHROM\tPOS\nchr1\t100\n";
+    let gz = d.join("calls.vcf.gz");
+    std::fs::write(&gz, gzip(text)).unwrap();
+    let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(text).unwrap();
+    let bz2 = d.join("calls.vcf.bz2");
+    std::fs::write(&bz2, bz.finish().unwrap()).unwrap();
+    let mut c = lyst();
+    c.arg(&gz).arg(&bz2);
+    let out = run(c, b"");
+    assert_eq!(out.stdout, [&text[..], &text[..]].concat());
+    assert!(out.stderr.is_empty());
+
+    // Compressed on standard input too.
+    assert_eq!(run(lyst(), &gzip(text)).stdout, text);
+
+    // Data cut short: what could be decompressed, and a warning.
+    let big: Vec<u8> = (0..20_000).flat_map(|i| format!("row {i}\n").into_bytes()).collect();
+    let packed = gzip(&big);
+    let cut = d.join("cut.txt.gz");
+    std::fs::write(&cut, &packed[..packed.len() / 2]).unwrap();
+    let mut c = lyst();
+    c.arg(&cut);
+    let out = run(c, b"");
+    assert!(!out.stdout.is_empty() && big.starts_with(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("damaged or cut short"));
+
+    // A tar inside bzip2 is listed like any archive.
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_ustar();
+    h.set_size(text.len() as u64);
+    h.set_mode(0o644);
+    h.set_cksum();
+    tar.append_data(&mut h, "inner/calls.vcf", &text[..]).unwrap();
+    let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(&tar.into_inner().unwrap()).unwrap();
+    let tbz = d.join("project.tar.bz2");
+    std::fs::write(&tbz, bz.finish().unwrap()).unwrap();
+    let mut c = lyst();
+    c.arg(&tbz);
+    let listing = String::from_utf8(run(c, b"").stdout).unwrap();
+    assert!(listing.starts_with("# tar archive: 1 file"), "{listing}");
+    assert!(listing.contains("inner/calls.vcf"), "{listing}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn decompression_comes_before_the_preprocessor_unless_the_contents_are_binary() {
+    let d = scratch("unpack-pre");
+    let text = d.join("notes.txt.gz");
+    std::fs::write(&text, gzip(b"plain words\n")).unwrap();
+    let mut c = lyst();
+    c.env("LYST_OPEN", "|echo preprocessed #%s").arg(&text);
+    assert_eq!(run(c, b"").stdout, b"plain words\n");
+
+    // Something binary inside (a PDF, say): the preprocessor may know it.
+    let bin: Vec<u8> = (0..=255).collect();
+    let pdf = d.join("paper.pdf.gz");
+    std::fs::write(&pdf, gzip(&bin)).unwrap();
+    let mut c = lyst();
+    c.env("LYST_OPEN", "|echo preprocessed #%s").arg(&pdf);
+    assert_eq!(run(c, b"").stdout, b"preprocessed\n");
+    // Without one, the decompressed bytes.
+    let mut c = lyst();
+    c.arg(&pdf);
+    assert_eq!(run(c, b"").stdout, bin);
+    let _ = std::fs::remove_dir_all(&d);
+}

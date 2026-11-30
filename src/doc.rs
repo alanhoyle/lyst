@@ -33,8 +33,12 @@ pub struct Document {
     /// Set when this is a table converted from a data file: how to show
     /// it, and what it is ("R data.frame df: 3 rows × 5 columns").
     pub table: Option<(crate::table::Format, String)>,
-    /// Why it's shown as it is though it looked like a data file.
+    /// Why it's shown as it is though it looked like a data file, or isn't
+    /// all there (a compressed file too large to hold, or damaged).
     pub note: Option<String>,
+    /// Set when lyst decompressed this: how it was compressed, and its
+    /// compressed size.
+    pub compressed: Option<(crate::compress::Codec, u64)>,
     path: Option<PathBuf>,
     data: Data,
     /// Byte offset of the start of every line. Always contains at least `0`.
@@ -50,6 +54,7 @@ impl Document {
             archive: None,
             table: None,
             note: None,
+            compressed: None,
             path: Some(path.to_owned()),
             data,
             line_starts: vec![0],
@@ -65,10 +70,20 @@ impl Document {
             archive: None,
             table: None,
             note: None,
+            compressed: None,
             path: None,
             data: Data::Owned(bytes),
             line_starts: vec![0],
         };
+        d.index_from(0);
+        d
+    }
+
+    /// Bytes shared with something else that holds them (a decompressed
+    /// file that might have been an archive).
+    pub fn from_shared(name: impl Into<String>, bytes: std::sync::Arc<[u8]>) -> Self {
+        let mut d = Document::from_bytes(name, Vec::new());
+        d.data = Data::Shared(bytes);
         d.index_from(0);
         d
     }
@@ -102,7 +117,7 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, path: None, data, line_starts: vec![0] };
+        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, line_starts: vec![0] };
         d.index_from(0);
         Ok(d)
     }

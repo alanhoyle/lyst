@@ -1,5 +1,5 @@
 //! Table view for delimited text: CSV, TSV, and tab-separated
-//! bioinformatics formats (VCF, BED, GTF/GFF, SAM).
+//! bioinformatics formats (VCF, BED, GTF/GFF, SAM, PAF, ...).
 //!
 //! Each line is one row. CSV quoting is understood within a line, but a
 //! quoted field containing a line break ends the row at the break.
@@ -22,6 +22,9 @@ enum Header {
     First,
     /// A `#`-prefixed line just before the data names them (`#CHROM`, `#chrom`).
     Hash,
+    /// The first non-metadata line is pinned like a header but isn't one:
+    /// Matrix Market's line of dimensions.
+    Pinned,
     None,
 }
 
@@ -37,19 +40,197 @@ pub struct Format {
     header: Header,
     /// The last column isn't cut at MAX_WIDTH (an archive listing's names).
     wide_last: bool,
+    /// Column names from the format's specification, for files that don't
+    /// name their columns. A header line in the file takes precedence.
+    names: &'static [&'static str],
+    /// Files starting with this are another format with the same extension.
+    not: &'static [u8],
 }
 
 const fn fmt(label: &'static str, delim: u8, quotes: bool, meta: &'static [&'static [u8]], header: Header) -> Format {
-    Format { label, delim, quotes, meta, header, wide_last: false }
+    Format { label, delim, quotes, meta, header, wide_last: false, names: &[], not: b"" }
+}
+
+/// A tab-separated format with no header line, whose columns are `names`.
+const fn named(
+    label: &'static str,
+    meta: &'static [&'static [u8]],
+    header: Header,
+    names: &'static [&'static str],
+) -> Format {
+    Format { names, ..fmt(label, b'\t', false, meta, header) }
 }
 
 const CSV: Format = fmt("CSV", b',', true, &[], Header::First);
 const TSV: Format = fmt("TSV", b'\t', false, &[], Header::First);
 const VCF: Format = fmt("VCF", b'\t', false, &[b"##"], Header::Hash);
-const BED: Format = fmt("BED", b'\t', false, &[b"#", b"track", b"browser"], Header::Hash);
-const GTF: Format = fmt("GTF", b'\t', false, &[b"#"], Header::Hash);
-const GFF: Format = fmt("GFF", b'\t', false, &[b"#"], Header::Hash);
-const SAM: Format = fmt("SAM", b'\t', false, &[b"@"], Header::None);
+const UCSC_META: &[&[u8]] = &[b"#", b"track", b"browser"];
+const BED: Format = named(
+    "BED",
+    UCSC_META,
+    Header::Hash,
+    &[
+        "chrom",
+        "chromStart",
+        "chromEnd",
+        "name",
+        "score",
+        "strand",
+        "thickStart",
+        "thickEnd",
+        "itemRgb",
+        "blockCount",
+        "blockSizes",
+        "blockStarts",
+    ],
+);
+const BEDGRAPH: Format = named("bedGraph", UCSC_META, Header::Hash, &["chrom", "chromStart", "chromEnd", "dataValue"]);
+const NARROWPEAK: Format = named(
+    "narrowPeak",
+    UCSC_META,
+    Header::Hash,
+    &["chrom", "chromStart", "chromEnd", "name", "score", "strand", "signalValue", "pValue", "qValue", "peak"],
+);
+const BROADPEAK: Format = named(
+    "broadPeak",
+    UCSC_META,
+    Header::Hash,
+    &["chrom", "chromStart", "chromEnd", "name", "score", "strand", "signalValue", "pValue", "qValue"],
+);
+const BEDPE: Format = named(
+    "BEDPE",
+    UCSC_META,
+    Header::Hash,
+    &["chrom1", "start1", "end1", "chrom2", "start2", "end2", "name", "score", "strand1", "strand2"],
+);
+const GTF: Format = named(
+    "GTF",
+    &[b"#"],
+    Header::Hash,
+    &["seqname", "source", "feature", "start", "end", "score", "strand", "frame", "attribute"],
+);
+const GFF: Format = named(
+    "GFF",
+    &[b"#"],
+    Header::Hash,
+    &["seqid", "source", "type", "start", "end", "score", "strand", "phase", "attributes"],
+);
+const SAM: Format = named(
+    "SAM",
+    &[b"@"],
+    Header::None,
+    &["QNAME", "FLAG", "RNAME", "POS", "MAPQ", "CIGAR", "RNEXT", "PNEXT", "TLEN", "SEQ", "QUAL"],
+);
+/// minimap2's Pairwise mApping Format; optional SAM-style tags follow.
+const PAF: Format = named(
+    "PAF",
+    &[],
+    Header::None,
+    &["qname", "qlen", "qstart", "qend", "strand", "tname", "tlen", "tstart", "tend", "matches", "alnlen", "mapq"],
+);
+/// A FASTA index (`samtools faidx`); FASTQ indexes add qualOffset.
+const FAI: Format =
+    named("FAI", &[], Header::None, &["name", "length", "offset", "lineBases", "lineWidth", "qualOffset"]);
+/// BLAT's PSL. Its optional `psLayout` header spans five lines, the
+/// second of the column names starting with a tab.
+const PSL: Format = named(
+    "PSL",
+    &[b"psLayout", b"match", b"\t", b"-", b"track", b"browser", b"#"],
+    Header::None,
+    &[
+        "matches",
+        "misMatches",
+        "repMatches",
+        "nCount",
+        "qNumInsert",
+        "qBaseInsert",
+        "tNumInsert",
+        "tBaseInsert",
+        "strand",
+        "qName",
+        "qSize",
+        "qStart",
+        "qEnd",
+        "tName",
+        "tSize",
+        "tStart",
+        "tEnd",
+        "blockCount",
+        "blockSizes",
+        "qStarts",
+        "tStarts",
+    ],
+);
+/// UCSC gene predictions; the extended form adds five more columns.
+const GENEPRED: Format = named(
+    "genePred",
+    &[b"#"],
+    Header::Hash,
+    &[
+        "name",
+        "chrom",
+        "strand",
+        "txStart",
+        "txEnd",
+        "cdsStart",
+        "cdsEnd",
+        "exonCount",
+        "exonStarts",
+        "exonEnds",
+        "score",
+        "name2",
+        "cdsStartStat",
+        "cdsEndStat",
+        "exonFrames",
+    ],
+);
+const REFFLAT: Format = named(
+    "refFlat",
+    &[b"#"],
+    Header::Hash,
+    &[
+        "geneName",
+        "name",
+        "chrom",
+        "strand",
+        "txStart",
+        "txEnd",
+        "cdsStart",
+        "cdsEnd",
+        "exonCount",
+        "exonStarts",
+        "exonEnds",
+    ],
+);
+/// BLAST's tabular output (`-outfmt 6`) with its default columns.
+const BLAST: Format = named(
+    "BLAST",
+    &[b"#"],
+    Header::None,
+    &[
+        "qseqid", "sseqid", "pident", "length", "mismatch", "gapopen", "qstart", "qend", "sstart", "send", "evalue",
+        "bitscore",
+    ],
+);
+/// Mutation Annotation Format: `#version` then a header line. A `.maf`
+/// multiple alignment (`##maf`) isn't a table.
+const MAF: Format = Format { not: b"##maf", ..fmt("MAF", b'\t', false, &[b"#"], Header::First) };
+/// Matrix Market (10x Genomics' `matrix.mtx`): `%` comments, a line of
+/// dimensions (rows, columns, entries), then one entry per line.
+const MTX: Format = Format { names: &["row", "column", "value"], ..fmt("MTX", b' ', false, &[b"%"], Header::Pinned) };
+/// 10x Genomics' features (or older genes) and barcodes files.
+const FEATURES: Format = named("10x features", &[], Header::None, &["id", "name", "type"]);
+const BARCODES: Format = named("10x barcodes", &[], Header::None, &["barcode"]);
+/// featureCounts: a `# Program:featureCounts` line, then a header.
+const FEATURECOUNTS: Format = fmt("featureCounts", b'\t', false, &[b"#"], Header::First);
+/// STAR's splice junctions and per-gene counts.
+const STAR_SJ: Format = named(
+    "STAR junctions",
+    &[],
+    Header::None,
+    &["chrom", "intronStart", "intronEnd", "strand", "motif", "annotated", "unique", "multi", "maxOverhang"],
+);
+const STAR_COUNTS: Format = named("STAR counts", &[], Header::None, &["gene", "unstranded", "forward", "reverse"]);
 
 const COMPRESSED: [&str; 5] = [".gz", ".bgz", ".bz2", ".xz", ".zst"];
 
@@ -63,24 +244,55 @@ pub fn reads_directly(name: &str) -> bool {
 
 impl Format {
     /// The format implied by a file name, looking past compression suffixes
-    /// (a preprocessor may have decompressed `calls.vcf.gz`).
+    /// (`calls.vcf.gz` is decompressed before it's shown).
     pub fn for_name(name: &str) -> Option<Format> {
         let lower = name.to_lowercase();
         let mut stem = lower.as_str();
         for z in COMPRESSED {
             stem = stem.strip_suffix(z).unwrap_or(stem);
         }
-        let ext = stem.rsplit_once('.').map(|(_, e)| e)?;
+        let base = stem.rsplit(['/', '\\']).next().unwrap_or(stem);
+        // Tools' output files known by their whole names.
+        match base {
+            "features.tsv" | "genes.tsv" => return Some(FEATURES),
+            "barcodes.tsv" => return Some(BARCODES),
+            _ if base.ends_with("sj.out.tab") => return Some(STAR_SJ),
+            _ if base.ends_with("readspergene.out.tab") => return Some(STAR_COUNTS),
+            _ if base.ends_with(".genes.results") || base.ends_with(".isoforms.results") => {
+                return Some(TSV);
+            }
+            _ => {}
+        }
+        let ext = base.rsplit_once('.').map(|(_, e)| e)?;
         Some(match ext {
             "csv" => CSV,
-            "tsv" | "tab" => TSV,
+            "tsv" | "tab" | "sf" => TSV,
             "vcf" => VCF,
-            "bed" | "bedgraph" | "narrowpeak" | "broadpeak" => BED,
+            "bed" => BED,
+            "bedgraph" | "bdg" => BEDGRAPH,
+            "narrowpeak" => NARROWPEAK,
+            "broadpeak" => BROADPEAK,
+            "bedpe" => BEDPE,
             "gtf" => GTF,
             "gff" | "gff3" => GFF,
             "sam" => SAM,
+            "paf" => PAF,
+            "fai" => FAI,
+            "psl" => PSL,
+            "genepred" => GENEPRED,
+            "refflat" => REFFLAT,
+            "m8" | "blast6" | "outfmt6" => BLAST,
+            "maf" => MAF,
+            "mtx" => MTX,
             _ => return None,
         })
+    }
+
+    /// The format of a document: from its name, unless its contents say
+    /// that's wrong, or else from its contents.
+    pub fn for_doc(doc: &Document) -> Option<Format> {
+        let by_name = Format::for_name(&doc.name).filter(|f| f.not.is_empty() || !doc.bytes().starts_with(f.not));
+        by_name.or_else(|| doc.line(0).1.starts_with(b"# Program:featureCounts").then_some(FEATURECOUNTS))
     }
 
     /// Guesses the separator from the first lines: the one found on the
@@ -221,7 +433,7 @@ impl Table {
     pub fn new(doc: &Document, format: Format, lay: &Lay) -> Self {
         let limit = doc.line_count().min(10_000);
         let header = match format.header {
-            Header::First => (0..limit).find(|&i| !format.is_meta(doc.line(i).1)),
+            Header::First | Header::Pinned => (0..limit).find(|&i| !format.is_meta(doc.line(i).1)),
             Header::Hash => {
                 let mut h = None;
                 for i in 0..limit {
@@ -295,11 +507,16 @@ impl Table {
         self.widths.get(k).copied().unwrap_or(0)
     }
 
-    /// The name of column `k` from the header line, if there is one.
+    /// The name of column `k`: from the header line, or else the format's.
     pub fn column_name(&self, doc: &Document, k: usize) -> Option<String> {
-        let h = self.header?;
-        let name = String::from_utf8_lossy(self.field(doc.line(h).1, k)).trim_start_matches('#').trim().to_string();
-        (!name.is_empty()).then_some(name)
+        let from_file = self
+            .header
+            .filter(|_| self.format.header != Header::Pinned)
+            .map(|h| String::from_utf8_lossy(self.field(doc.line(h).1, k)).trim_start_matches('#').trim().to_string());
+        match from_file {
+            Some(name) => (!name.is_empty()).then_some(name),
+            None => self.format.names.get(k).map(|n| n.to_string()),
+        }
     }
 
     pub fn column_starts(&self) -> Vec<usize> {
@@ -429,7 +646,25 @@ mod tests {
         assert_eq!(label("data.CSV"), Some("CSV"));
         assert_eq!(label("x.tsv"), Some("TSV"));
         assert_eq!(label("calls.vcf.gz"), Some("VCF"));
-        assert_eq!(label("peaks.narrowPeak"), Some("BED"));
+        assert_eq!(label("peaks.narrowPeak"), Some("narrowPeak"));
+        assert_eq!(label("signal.bedGraph.gz"), Some("bedGraph"));
+        assert_eq!(label("loops.bedpe"), Some("BEDPE"));
+        assert_eq!(label("aln.paf.zst"), Some("PAF"));
+        assert_eq!(label("/ref/hg38.fa.fai"), Some("FAI"));
+        assert_eq!(label("hits.psl"), Some("PSL"));
+        assert_eq!(label("refGene.genePred"), Some("genePred"));
+        assert_eq!(label("hits.m8"), Some("BLAST"));
+        assert_eq!(label("tcga.maf.gz"), Some("MAF"));
+        assert_eq!(label("filtered/matrix.mtx.gz"), Some("MTX"));
+        assert_eq!(label("filtered/features.tsv.gz"), Some("10x features"));
+        assert_eq!(label("filtered/barcodes.tsv.gz"), Some("10x barcodes"));
+        assert_eq!(label("other/genes.tsv"), Some("10x features"));
+        assert_eq!(label("my_barcodes.tsv"), Some("TSV"), "only the 10x name itself");
+        assert_eq!(label("s1_SJ.out.tab"), Some("STAR junctions"));
+        assert_eq!(label("s1_ReadsPerGene.out.tab"), Some("STAR counts"));
+        assert_eq!(label("quant.sf"), Some("TSV"));
+        assert_eq!(label("s1.genes.results"), Some("TSV"));
+        assert_eq!(label("plot.gp"), None, "gnuplot, not genePred");
         assert_eq!(label("genes.gff3.bgz"), Some("GFF"));
         assert_eq!(label("reads.sam"), Some("SAM"));
         assert_eq!(label("notes.txt"), None);
@@ -474,6 +709,59 @@ mod tests {
         let t = Table::new(&sam, SAM, &lay);
         assert_eq!(t.header, None);
         assert_eq!(t.kind(0, sam.line(0).1), RowKind::Meta);
+    }
+
+    #[test]
+    fn content_overrides_and_detects_formats() {
+        let label = |name, s| Format::for_doc(&doc(name, s)).map(|f| f.label);
+        assert_eq!(label("x.maf", "#version 2.4\nHugo_Symbol\tChromosome\nTP53\t17\n"), Some("MAF"));
+        assert_eq!(label("x.maf", "##maf version=1\na score=0\ns hg38.chr1 0 3 + 10 ACG\n"), None, "an alignment");
+        let fc = "# Program:featureCounts v2.0.6; Command:...\nGeneid\tChr\tStart\ts1.bam\nG1\tchr1\t5\t3\n";
+        assert_eq!(label("counts.txt", fc), Some("featureCounts"));
+        assert_eq!(Table::new(&doc("counts.txt", fc), FEATURECOUNTS, &lay).header, Some(1));
+        assert_eq!(label("notes.txt", "# a comment\nplain text\n"), None);
+    }
+
+    #[test]
+    fn column_names_from_the_file_or_the_format() {
+        let name = |t: &Table, d: &Document, k| t.column_name(d, k);
+        let paf = doc("a.paf", "r1\t100\t0\t100\t+\tchr1\t5000\t10\t110\t98\t100\t60\ttp:A:P\n");
+        let t = Table::new(&paf, PAF, &lay);
+        assert_eq!(t.header, None);
+        assert_eq!(name(&t, &paf, 0).as_deref(), Some("qname"));
+        assert_eq!(name(&t, &paf, 11).as_deref(), Some("mapq"));
+        assert_eq!(name(&t, &paf, 12), None, "tags aren't named");
+
+        // A header line in the file wins over the format's names, even where it has none.
+        let bed = doc("x.bed", "#chrom\tbegin\tfinish\nchr1\t1\t5\tx\n");
+        let t = Table::new(&bed, BED, &lay);
+        assert_eq!(name(&t, &bed, 1).as_deref(), Some("begin"));
+        assert_eq!(name(&t, &bed, 3), None);
+        let bed = doc("x.bed", "track name=x\nchr1\t1\t5\n");
+        assert_eq!(name(&Table::new(&bed, BED, &lay), &bed, 1).as_deref(), Some("chromStart"));
+
+        let sam = doc("x.sam", "@HD\tVN:1.6\nr1\t0\tchr1\n");
+        assert_eq!(name(&Table::new(&sam, SAM, &lay), &sam, 5).as_deref(), Some("CIGAR"));
+    }
+
+    #[test]
+    fn psl_header_lines_are_metadata() {
+        let psl =
+            doc("x.psl", "psLayout version 3\n\nmatch\tmis- \trep.\n\tmatch\tmatch\n---------------------\n20\t0\t0\n");
+        let t = Table::new(&psl, PSL, &lay);
+        let kinds: Vec<RowKind> = (0..psl.line_count()).map(|i| t.kind(i, psl.line(i).1)).collect();
+        assert_eq!(kinds[..5], [RowKind::Meta; 5]);
+        assert_eq!(kinds[5], RowKind::Data);
+    }
+
+    #[test]
+    fn matrix_market_pins_its_dimensions_and_names_its_columns() {
+        let mtx = doc("matrix.mtx", "%%MatrixMarket matrix coordinate integer general\n%\n3 2 2\n1 1 5\n3 2 7\n");
+        let t = Table::new(&mtx, MTX, &lay);
+        assert_eq!(t.header, Some(2), "the dimensions line stays at the top");
+        assert_eq!(t.column_name(&mtx, 0).as_deref(), Some("row"), "not \"3\"");
+        assert_eq!(t.column_name(&mtx, 2).as_deref(), Some("value"));
+        assert_eq!(row(&t, "1 1 5"), "1 │ 1 │ 5");
     }
 
     #[test]

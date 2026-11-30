@@ -2,6 +2,7 @@ mod app;
 mod archive;
 mod data;
 mod browser;
+mod compress;
 mod doc;
 mod encoding;
 mod external;
@@ -331,6 +332,11 @@ fn cat(sources: &[Source]) -> ExitCode {
     for s in sources {
         match s.load() {
             Ok(d) => {
+                // Say when the output isn't the whole file (a compressed
+                // file too large to hold) or isn't what was asked for.
+                if let Some(n) = &d.note {
+                    eprintln!("lyst: {}: {n}", describe(s));
+                }
                 if out.write_all(d.bytes()).is_err() {
                     return code;
                 }

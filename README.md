@@ -72,7 +72,8 @@ some-command | lyst
     exiting it returns to the browser, rereading the directory. `LYST_SHELL=1`
     is set in that shell
   - `F2` sorts by name, extension, size or date, `F3` shows dotfiles, and `F4`
-    switches to a compact multi-column view (start in it with `--wide`)
+    switches to a compact multi-column view (start with them set using
+    `--sort`, `--hidden` and `--wide`)
   - From the viewer, `X`/Esc returns to the list, `[`/`]` step through the
     directory's files, and `B` opens the browser at the current file
 - `O` opens the file you're viewing in the OS's default application (`open` on
@@ -193,7 +194,37 @@ some-command | lyst
   the browser, click selects, double-click opens, right-click goes up. `F9` (or
   `--no-mouse`) hands the mouse back to the terminal for selecting text
 - `--classic` for white-on-blue DOS colors
+- Settings saved with Ctrl-S or Alt-C, like LIST's cloning (see
+  [Settings](#settings))
 - Acts like `cat` when stdout isn't a terminal
+
+## Settings
+
+Options you always want can go in a settings file, `config` in lyst's
+configuration directory: `$LYST_CONFIG_DIR`, else `$XDG_CONFIG_HOME/lyst`,
+else `~/.config/lyst`. It holds command-line options, one per line, with `#`
+comments:
+
+```text
+# lyst settings
+--classic
+--tabs=4
+--theme Monokai Extended
+--no-preprocess
+```
+
+They're read before the command line, so options typed there win. Each on/off
+option has an opposite for that: `--no-wrap`, `--no-numbers`, `--no-hex`,
+`--no-regex`, `--highlight`, `--ansi`, `--mouse`, `--no-classic`, `--no-wide`,
+`--no-hidden` and `--preprocess`. `--no-config` ignores the file, and a mistake
+in it is reported with the file's name.
+
+Like LIST's Alt-C "cloning", **Ctrl-S** or **Alt-C**, in the viewer or the
+browser, saves the settings in effect as the defaults: wrap, line numbers, tab
+width, encoding, regex search, syntax highlighting, mouse, classic colors and
+theme, and the browser's sort order, dotfiles and column view. Other lines in
+the file, comments included, are kept. (On macOS, Alt-C needs the terminal's
+Option key set to act as Meta; Ctrl-S always works.)
 
 ## Extra syntaxes and themes
 

@@ -44,9 +44,11 @@ DISPLAY
   S                         toggle syntax highlighting
   C                         toggle ANSI color escapes (auto-detected)
   T                         follow mode: keep reading as the file grows
-  D                         table view for CSV/TSV (on by default for .csv,
-                            .tsv, .vcf, .bed, .gtf, .gff, .sam); in it,
-                            Left/Right select a column, scrolling as needed,
+  D                         table view for delimited text; on by default for
+                            CSV, TSV, VCF, SAM, BED and its kin, GTF/GFF,
+                            PAF, PSL, .fai, MAF, .mtx and more (see the
+                            README). In it, Left/Right select a column,
+                            scrolling as needed, the status bar names it,
                             and S toggles colors
   < / >                     (table view) sort rows by the selected column
                             (Left/Right select one, highlighted in the
@@ -54,10 +56,12 @@ DISPLAY
                             chr2 before chr10; again for file order
   P                         (table view) pin the first column (on by default)
 
-ARCHIVES AND DATA FILES
-  zip, tar and tar.gz archives list their contents; spreadsheets (xlsx,
-  xls, xlsb, ods) their sheets; .npz files their arrays; .RData files and
-  R lists their objects. A single sheet, array or R object is a table.
+ARCHIVES, DATA AND COMPRESSED FILES
+  gzip, bgzip, bzip2, xz and zstd files are decompressed (the first 1 GB).
+  zip and tar archives (also .tar.gz, .tar.bz2, .tar.xz, .tar.zst) list
+  their contents; spreadsheets (xlsx, xls, xlsb, ods) their sheets; .npz
+  files their arrays; .RData files and R lists their objects. A single
+  sheet, array or R object is a table. BAM and BCF show as SAM and VCF.
   Up / Down, PgUp / PgDn    select an entry in the listing
   Enter or double-click     view it (an archive inside opens as a listing)
   X or Esc                  back to the listing
@@ -85,6 +89,9 @@ MOUSE
 
 OTHER
   h, F1 or ?                this help
+  Ctrl-S or Alt-C           save the settings (wrap, line numbers, tabs,
+                            encoding, regex, highlighting, mouse, browser
+                            sort...) as the defaults for next time
   Ctrl-L                    redraw the screen
   X or Esc                  close (back to the file browser, if open)
   Q                         quit

@@ -16,6 +16,7 @@ mod paths;
 mod preprocess;
 mod rows;
 mod search;
+mod settings;
 mod table;
 mod usage;
 mod ui;
@@ -35,20 +36,33 @@ use ui::Ui;
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "With no files (or a directory), opens a file browser. Press F1 or ? in the viewer for keys.\nUse - for standard input."
+    args_override_self = true,
+    after_help = "With no files (or a directory), opens a file browser. Press F1 or ? in the viewer for keys.\n\
+Use - for standard input.\n\n\
+Settings: options are also read from a settings file, one per line, before the command line:\n\
+`config` in $LYST_CONFIG_DIR, else $XDG_CONFIG_HOME/lyst, else ~/.config/lyst. Ctrl-S or Alt-C\n\
+in lyst saves the current settings there. Each on/off option has an opposite to override it:\n\
+--no-wrap, --no-numbers, --no-hex, --no-regex, --highlight, --ansi, --mouse, --no-classic,\n\
+--no-wide, --no-hidden, --preprocess."
 )]
 struct Cli {
     /// Files to view, or a directory to browse (default: browse the current directory)
     files: Vec<PathBuf>,
     /// Wrap long lines
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_wrap")]
     wrap: bool,
+    #[arg(long, hide = true, overrides_with = "wrap")]
+    no_wrap: bool,
     /// Start in hex dump mode
-    #[arg(short = 'x', long)]
+    #[arg(short = 'x', long, overrides_with = "no_hex")]
     hex: bool,
+    #[arg(long, hide = true, overrides_with = "hex")]
+    no_hex: bool,
     /// Show line numbers
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_numbers")]
     numbers: bool,
+    #[arg(long, hide = true, overrides_with = "numbers")]
+    no_numbers: bool,
     /// Tab width
     #[arg(short, long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=32))]
     tabs: u8,
@@ -59,8 +73,10 @@ struct Cli {
     #[arg(short, long)]
     follow: bool,
     /// Treat search patterns as regular expressions
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_regex")]
     regex: bool,
+    #[arg(long, hide = true, overrides_with = "regex")]
+    no_regex: bool,
     /// Search for PATTERN on startup
     #[arg(short = 'p', long, value_name = "PATTERN")]
     search: Option<String>,
@@ -68,8 +84,10 @@ struct Cli {
     #[arg(short = 'l', long, value_name = "N")]
     line: Option<usize>,
     /// Don't syntax-highlight (toggle with S in the viewer)
-    #[arg(long)]
+    #[arg(long, overrides_with = "highlight")]
     no_syntax: bool,
+    #[arg(long, hide = true, overrides_with = "no_syntax")]
+    highlight: bool,
     /// Highlighting theme (default `ansi`, which uses your terminal's colors)
     #[arg(long, value_name = "NAME")]
     theme: Option<String>,
@@ -83,24 +101,81 @@ struct Cli {
     #[arg(long)]
     list_syntaxes: bool,
     /// Ignore LYST_OPEN / LESSOPEN input preprocessors
-    #[arg(long)]
+    #[arg(long, overrides_with = "preprocess")]
     no_preprocess: bool,
+    #[arg(long, hide = true, overrides_with = "no_preprocess")]
+    preprocess: bool,
     /// Show ANSI escape sequences raw instead of as colors (toggle with C)
-    #[arg(long)]
+    #[arg(long, overrides_with = "ansi")]
     no_ansi: bool,
+    #[arg(long, hide = true, overrides_with = "no_ansi")]
+    ansi: bool,
     /// Don't capture the mouse (toggle with F9)
-    #[arg(long)]
+    #[arg(long, overrides_with = "mouse")]
     no_mouse: bool,
-    /// Show the file browser in multiple columns
-    #[arg(long)]
+    #[arg(long, hide = true, overrides_with = "no_mouse")]
+    mouse: bool,
+    /// Show the file browser in multiple columns (toggle with F4)
+    #[arg(long, overrides_with = "no_wide")]
     wide: bool,
+    #[arg(long, hide = true, overrides_with = "wide")]
+    no_wide: bool,
+    /// Sort the file browser by name, extension, size or date (change with F2)
+    #[arg(long, value_enum, value_name = "BY", default_value_t = browser::Sort::Name)]
+    sort: browser::Sort,
+    /// Show dotfiles in the file browser (toggle with F3)
+    #[arg(long, overrides_with = "no_hidden")]
+    hidden: bool,
+    #[arg(long, hide = true, overrides_with = "hidden")]
+    no_hidden: bool,
     /// DOS-style white-on-blue colors
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_classic")]
     classic: bool,
+    #[arg(long, hide = true, overrides_with = "classic")]
+    no_classic: bool,
+    /// Ignore the settings file
+    #[arg(long)]
+    no_config: bool,
+}
+
+/// The command line with the settings file's options put first, so the
+/// command line's own win.
+fn arguments() -> Result<Vec<std::ffi::OsString>, String> {
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.iter().skip(1).any(|a| a == "--no-config") {
+        return Ok(args);
+    }
+    let Some(path) = settings::path() else { return Ok(args) };
+    let saved = settings::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if saved.is_empty() {
+        return Ok(args);
+    }
+    // Checked on their own first, so mistakes are blamed on the file.
+    let alone = std::iter::once("lyst".to_string()).chain(saved.iter().cloned());
+    match Cli::try_parse_from(alone) {
+        Ok(c) if !c.files.is_empty() => {
+            return Err(format!("{}: only options belong in the settings file, not file names", path.display()));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let first = e.to_string().lines().next().unwrap_or_default().trim_start_matches("error: ").to_string();
+            return Err(format!("{}: {first}", path.display()));
+        }
+    }
+    let rest = args.split_off(1);
+    args.extend(saved.into_iter().map(Into::into));
+    args.extend(rest);
+    Ok(args)
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match arguments() {
+        Ok(args) => Cli::parse_from(args),
+        Err(e) => {
+            eprintln!("lyst: {e} (--no-config ignores it)");
+            return ExitCode::from(2);
+        }
+    };
     if cli.list_themes {
         for t in highlight::theme_names() {
             println!("{t}");
@@ -150,7 +225,7 @@ fn main() -> ExitCode {
         ansi: !cli.no_ansi,
     };
 
-    let prefs = browser::Prefs::new(cli.wide);
+    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).hidden(cli.hidden);
     if let Some(dir) = browse_dir {
         if !io::stdout().is_terminal() {
             eprintln!("lyst: the file browser needs a terminal");

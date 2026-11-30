@@ -210,12 +210,17 @@ pub struct HlConfig {
     pub enabled: bool,
     theme: &'static Theme,
     /// Chosen with --theme, so it overrides themes that syntaxes ask for.
-    explicit_theme: bool,
+    theme_name: Option<String>,
     force: Option<&'static SyntaxReference>,
     truecolor: bool,
 }
 
 impl HlConfig {
+    /// The theme chosen with --theme, if one was.
+    pub fn theme_name(&self) -> Option<&str> {
+        self.theme_name.as_deref()
+    }
+
     pub fn new(enabled: bool, theme: Option<&str>, syntax: Option<&str>) -> Result<Self, String> {
         let name = theme.unwrap_or("ansi");
         let embedded = || {
@@ -235,7 +240,7 @@ impl HlConfig {
             None => None,
         };
         let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"));
-        Ok(HlConfig { enabled, theme: theme_ref, explicit_theme: theme.is_some(), force, truecolor })
+        Ok(HlConfig { enabled, theme: theme_ref, theme_name: theme.map(String::from), force, truecolor })
     }
 }
 
@@ -298,7 +303,7 @@ impl DocHighlighter {
         }
         // Like Sublime, a syntax can bring its own color scheme.
         let theme = match assets.syntax_themes.get(&syntax.name) {
-            Some(t) if !cfg.explicit_theme => t,
+            Some(t) if cfg.theme_name.is_none() => t,
             _ => cfg.theme,
         };
         let mut h = DocHighlighter {

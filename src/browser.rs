@@ -26,10 +26,26 @@ impl Prefs {
     pub fn new(wide: bool) -> Self {
         Prefs { sort: Sort::Name, show_hidden: false, wide }
     }
+
+    pub fn sorted(self, sort: Sort) -> Self {
+        Prefs { sort, ..self }
+    }
+
+    pub fn hidden(self, show_hidden: bool) -> Self {
+        Prefs { show_hidden, ..self }
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    pub fn show_hidden(&self) -> bool {
+        self.show_hidden
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sort {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Sort {
     Name,
     Ext,
     Size,
@@ -129,6 +145,8 @@ DISPLAY
 OTHER
   h, F1 or ?                this help
   F9                        mouse on/off
+  Ctrl-S or Alt-C           save the settings (sort, dotfiles, columns,
+                            and the viewer's) as the defaults for next time
   Q or Esc                  quit
 ";
 

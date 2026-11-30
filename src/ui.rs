@@ -2,9 +2,10 @@
 
 use crate::app::{App, Options, Source};
 use crate::browser::{Action, Browser, Prefs};
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
+use crate::settings::Settings;
 use std::io::{self, Write};
 
 pub struct Ui {
@@ -58,6 +59,9 @@ impl Ui {
     pub fn on_key(&mut self, k: KeyEvent) {
         if k.code == KeyCode::F(9) {
             return self.toggle_mouse();
+        }
+        if is_save_key(&k) {
+            return self.save_settings();
         }
         if let Some(v) = &mut self.viewer {
             v.on_key(k);
@@ -135,6 +139,46 @@ impl Ui {
         }
     }
 
+    /// The settings in effect now, as a save records them.
+    pub fn settings(&self) -> Settings {
+        let opts = self.viewer.as_ref().map_or(&self.opts, |v| v.options());
+        let prefs = self.browser.as_ref().map_or(self.prefs, |b| b.prefs());
+        Settings {
+            wrap: opts.wrap,
+            numbers: opts.numbers,
+            tabs: opts.tab,
+            encoding: opts.encoding,
+            regex: opts.regex,
+            highlight: opts.highlight.enabled,
+            theme: opts.highlight.theme_name().map(String::from),
+            ansi: opts.ansi,
+            mouse: self.mouse,
+            classic: opts.classic,
+            wide: prefs.wide,
+            sort: prefs.sort(),
+            hidden: prefs.show_hidden(),
+        }
+    }
+
+    /// Ctrl-S or Alt-C: saves the settings in effect to the settings file.
+    fn save_settings(&mut self) {
+        let result = match crate::settings::path() {
+            Some(p) => self.settings().save(&p).map(|()| p).map_err(|e| e.to_string()),
+            None => Err("no home directory to keep settings in (set LYST_CONFIG_DIR)".into()),
+        };
+        let (msg, ok) = match result {
+            Ok(p) => (format!("Settings saved to {}", crate::settings::shown(&p)), true),
+            Err(e) => (format!("Can't save settings: {e}"), false),
+        };
+        match (&mut self.viewer, &mut self.browser, ok) {
+            (Some(v), _, true) => v.flash(msg),
+            (Some(v), _, false) => v.error(msg),
+            (None, Some(b), true) => b.flash(msg),
+            (None, Some(b), false) => b.error(msg),
+            _ => {}
+        }
+    }
+
     fn toggle_mouse(&mut self) {
         self.mouse = !self.mouse;
         let r = if self.mouse {
@@ -200,5 +244,65 @@ impl Ui {
             }
             Err(e) => b.error(format!("{e}")),
         }
+    }
+}
+
+/// Ctrl-S, or Alt-C as in LIST.
+fn is_save_key(k: &KeyEvent) -> bool {
+    match k.code {
+        KeyCode::Char('s' | 'S') => k.modifiers.contains(KeyModifiers::CONTROL),
+        KeyCode::Char('c' | 'C') => k.modifiers.contains(KeyModifiers::ALT),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::Document;
+    use crate::encoding::Encoding;
+
+    fn key(c: char, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), m)
+    }
+
+    #[test]
+    fn settings_follow_what_was_toggled() {
+        let opts = Options {
+            wrap: false,
+            hex: false,
+            numbers: false,
+            tab: 4,
+            encoding: Encoding::Utf8,
+            follow: false,
+            classic: true,
+            regex: false,
+            highlight: crate::highlight::HlConfig::new(true, None, None).unwrap(),
+            ansi: true,
+        };
+        let mut app = App::new(vec![Source::Stdin], 0, Document::from_bytes("t", b"x\n".to_vec()), opts);
+        app.resize(80, 25);
+        let mut ui = Ui::with_viewer(app, Prefs::new(true).sorted(crate::browser::Sort::Size));
+        for c in ['w', '#', 'E', 'S', 'R'] {
+            ui.on_key(key(c, KeyModifiers::NONE));
+        }
+        let s = ui.settings();
+        assert!(s.wrap && s.numbers && s.regex && !s.highlight && s.classic && s.wide);
+        assert_eq!((s.tabs, s.encoding, s.sort, s.mouse), (4, Encoding::Cp437, crate::browser::Sort::Size, false));
+        assert_eq!(
+            s.options(),
+            [
+                "--wrap", "--numbers", "--regex", "--no-syntax", "--no-mouse", "--classic", "--wide", "--tabs=4",
+                "--encoding=cp437", "--sort=size"
+            ]
+        );
+    }
+
+    #[test]
+    fn save_keys() {
+        assert!(is_save_key(&key('s', KeyModifiers::CONTROL)));
+        assert!(is_save_key(&key('c', KeyModifiers::ALT)));
+        assert!(!is_save_key(&key('s', KeyModifiers::NONE)));
+        assert!(!is_save_key(&key('c', KeyModifiers::CONTROL)), "Ctrl-C isn't a save");
     }
 }

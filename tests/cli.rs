@@ -11,6 +11,8 @@ fn lyst() -> Command {
     for v in ["LESSOPEN", "LESSCLOSE", "LYST_OPEN", "LYST_CLOSE"] {
         c.env_remove(v);
     }
+    // Keep the user's settings file out of the tests too.
+    c.env("LYST_CONFIG_DIR", std::env::temp_dir().join("lyst-cli-no-config-here"));
     c
 }
 
@@ -254,4 +256,47 @@ fn bam_and_bcf_print_as_sam_and_vcf() {
     let want = String::from_utf8(std::fs::read("samples/variants.vcf").unwrap()).unwrap().replace('\r', "");
     assert_eq!(records(&vcf), records(&want));
     assert!(vcf.starts_with("##fileformat=VCFv4.2\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_settings_file_is_read_before_the_command_line() {
+    let d = scratch("settings");
+    let f = d.join("in.txt");
+    std::fs::write(&f, "shout\n").unwrap();
+    let with = |config: &str| {
+        let cfg = d.join("cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("config"), config).unwrap();
+        let mut c = lyst();
+        c.env("LYST_CONFIG_DIR", &cfg).env("LYST_OPEN", "|tr a-z A-Z < %s");
+        c
+    };
+    // A setting from the file applies...
+    let mut c = with("# no preprocessing\n--no-preprocess\n");
+    c.arg(&f);
+    assert_eq!(run(c, b"").stdout, b"shout\n");
+    // ...unless the command line says otherwise.
+    let mut c = with("--no-preprocess\n");
+    c.arg("--preprocess").arg(&f);
+    assert_eq!(run(c, b"").stdout, b"SHOUT\n");
+    // Options given twice: the last wins, so the command line overrides values too.
+    let mut c = with("--tabs=4\n--no-preprocess\n");
+    c.arg("--tabs").arg("2").arg(&f);
+    assert!(run(c, b"").status.success());
+
+    // Mistakes are blamed on the file, which --no-config skips.
+    let mut c = with("--bogus\n");
+    c.arg(&f);
+    let out = run(c, b"");
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cfg/config") && err.contains("--bogus") && err.contains("--no-config"), "{err}");
+    let mut c = with("notes.txt\n");
+    c.arg(&f);
+    assert!(String::from_utf8_lossy(&run(c, b"").stderr).contains("only options belong in the settings file"));
+    let mut c = with("--bogus\n");
+    c.arg("--no-config").arg(&f);
+    assert_eq!(run(c, b"").stdout, b"SHOUT\n");
+    let _ = std::fs::remove_dir_all(&d);
 }

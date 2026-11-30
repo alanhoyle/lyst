@@ -255,15 +255,17 @@ pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(
     let mut out = Listing::default();
     let result = match kind {
         Kind::Zip => list_zip(reader, &mut out),
-        Kind::Tar => list_tar(tar::Archive::new(reader).entries_with_seek()?, true, &mut out),
+        Kind::Tar => tar::Archive::new(reader).entries_with_seek().and_then(|es| list_tar(es, true, &mut out)),
         Kind::TarGz => {
             let gz = flate2::read::MultiGzDecoder::new(reader);
-            list_tar(tar::Archive::new(gz).entries()?, false, &mut out)
+            tar::Archive::new(gz).entries().and_then(|es| list_tar(es, false, &mut out))
         }
         Kind::Data(_) => return Err(io::Error::other("not an archive")),
     };
+    if cancel.load(Relaxed) {
+        return Err(canceled());
+    }
     match result {
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
         Err(e) if out.entries.is_empty() => return Err(e),
         Err(e) => out.notes.push(format!("Listing stopped early: {e}")),
         Ok(()) => {}
@@ -286,10 +288,19 @@ pub enum Contents {
 
 /// Reads the contents of `e`, an entry of the archive (or data file) `index`.
 pub fn open(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
-    let (origin, kind) = (&index.origin, index.kind);
-    if let Kind::Data(_) = kind {
+    if let Kind::Data(_) = index.kind {
         return crate::data::open(index, e, cancel);
     }
+    let result = open_member(index, e, cancel);
+    if cancel.load(Relaxed) {
+        return Err(canceled());
+    }
+    result
+}
+
+/// `open` for a file in a zip or tar.
+fn open_member(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
+    let (origin, kind) = (&index.origin, index.kind);
     let reader = Cancelable { inner: origin.reader()?, cancel };
     let bytes = match (kind, e.offset) {
         (Kind::Tar, Some(off)) => match origin {
@@ -509,17 +520,25 @@ fn list_tar<R: Read>(entries: tar::Entries<'_, R>, seekable: bool, out: &mut Lis
     Ok(())
 }
 
-/// A reader that fails with `Interrupted` once `cancel` is set, so a long
-/// listing or decompression stops at the next read.
+/// A reader that fails once `cancel` is set, so a long listing or
+/// decompression stops at the next read. The error isn't `Interrupted`,
+/// which `io::copy`, `read_exact` and others retry, forever here; whoever
+/// checks `cancel` afterwards reports it as `Interrupted` (`canceled`).
 pub(crate) struct Cancelable<'a, R> {
     pub inner: R,
     pub cancel: &'a AtomicBool,
 }
 
+/// The error for work stopped by the user: `Interrupted`, which the
+/// callers of `listing`, `open` and `data::load` treat as canceled.
+pub(crate) fn canceled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "Canceled")
+}
+
 impl<R: Read> Read for Cancelable<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.cancel.load(Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "Canceled"));
+            return Err(io::Error::other("Canceled"));
         }
         self.inner.read(buf)
     }
@@ -732,6 +751,36 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         let err = read_limited(&mut io::empty(), MAX_IN_MEMORY + 1).unwrap_err();
         assert!(err.to_string().starts_with("too large to open from a compressed archive"), "{err}");
+    }
+
+    /// Runs `f` on another thread; None if it hasn't finished within 2 s.
+    fn within_2s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(f()));
+        rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    }
+
+    #[test]
+    fn canceling_stops_readers_that_retry_interrupted_reads() {
+        // io::copy and read_exact retry a read that fails with Interrupted,
+        // so a canceled read mustn't fail that way, or they spin forever.
+        let copied = within_2s(|| {
+            let cancel = AtomicBool::new(true);
+            io::copy(&mut Cancelable { inner: io::repeat(b'x'), cancel: &cancel }, &mut io::sink()).is_err()
+        });
+        assert_eq!(copied, Some(true), "io::copy stops");
+
+        // Canceled partway through a gzipped tar: still reported as Interrupted.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar_bytes()).unwrap();
+        let origin = Origin::Bytes(gz.finish().unwrap().into());
+        let o = origin.clone();
+        let kind = within_2s(move || listing(&o, Kind::TarGz, &AtomicBool::new(true)).unwrap_err().kind());
+        assert_eq!(kind, Some(io::ErrorKind::Interrupted));
+        let index = listing(&origin, Kind::TarGz, &no()).unwrap().1;
+        let e = index.entries.iter().find(|e| !e.is_dir).unwrap().clone();
+        let kind = within_2s(move || open(&index, &e, &AtomicBool::new(true)).err().map(|e| e.kind()));
+        assert_eq!(kind, Some(Some(io::ErrorKind::Interrupted)));
     }
 
     #[test]

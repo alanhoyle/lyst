@@ -158,7 +158,11 @@ pub fn load(origin: &Origin, kind: Kind, name: &str, cancel: &AtomicBool) -> io:
 
 /// Opens a part listed in `index`.
 pub fn open(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
-    contained(|| open_part(index, e, cancel))
+    let result = contained(|| open_part(index, e, cancel));
+    if cancel.load(Relaxed) {
+        return Err(canceled());
+    }
+    result
 }
 
 fn open_part(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
@@ -197,9 +201,7 @@ fn contained<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     r.unwrap_or_else(|_| Err(invalid("lyst couldn't read it (its reader failed on this file)")))
 }
 
-pub(crate) fn canceled() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "Canceled")
-}
+pub(crate) use crate::archive::canceled;
 
 pub(crate) fn invalid(m: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, m.into())

@@ -14,6 +14,8 @@ Small files for trying lyst's table view by hand (`lyst samples/people.csv`).
 | `project.zip`, `project.tar`, `project.tar.gz` | Archive listings: the same small project (some of these files, three directories, a symlink in the tars, and a name longer than a plain tar header holds) |
 | `study.xlsx`, `study.ods` | Spreadsheets: two sheets (sample metadata with dates, an empty cell and booleans; gene counts) |
 | `samples.rds`, `counts.RData` | Saved R data frames: a factor, a `Date` column, `NA` |
+| `reads.sam`, `reads.bam` | SAM alignments (`@` header lines as plain text, tags past the 11 named columns), and the same as BAM |
+| `variants.bcf` | `variants.vcf` as BCF |
 | `counts.npy`, `study.npz` | NumPy: a float matrix, and five arrays (ints, text, datetimes, booleans, a 3-D array) |
 
 The two source files are real programs that work on the data files here:
@@ -24,6 +26,10 @@ Press `S` to toggle highlighting, or try `--theme` with a name from
 
 `gzip -k samples/variants.vcf` (or `bzip2`, `xz`, `zstd`, `bgzip`) makes a
 compressed copy, which lyst decompresses itself and shows as a table.
+
+`reads.bam` is `samtools view -b --no-PG -o samples/reads.bam samples/reads.sam`.
+`variants.bcf` is written from `variants.vcf` with noodles, by
+`cargo test -- --ignored make_sample_bcf` (bcftools isn't needed).
 
 The data files are written by the formats' own Python writers (NumPy, pandas
 with openpyxl and odfpy, pyreadr) with `samples/make-data-samples.py`; its

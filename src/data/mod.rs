@@ -1,5 +1,6 @@
 //! Data files shown as tables: spreadsheets (xlsx, xls, xlsb, ods), NumPy
-//! arrays (.npy, .npz) and saved R objects (.rds, .RData).
+//! arrays (.npy, .npz), saved R objects (.rds, .RData), and BAM and BCF
+//! (as the SAM and VCF text they hold).
 //!
 //! Each is recognized by its contents and converted to tab-separated text
 //! with a header row, which table view shows. A file holding several
@@ -7,6 +8,7 @@
 //! list) is shown as a listing of them first, like an archive's contents:
 //! it's an `archive::Index` whose entries are the parts.
 
+pub mod hts;
 pub mod npy;
 pub mod rdata;
 pub mod sheets;
@@ -45,6 +47,10 @@ pub enum Kind {
     Npz,
     /// A saved R object or workspace, possibly compressed.
     R,
+    /// Binary alignments, shown as SAM.
+    Bam,
+    /// Binary variant calls, shown as VCF.
+    Bcf,
 }
 
 /// How a compressed R file is compressed.
@@ -79,6 +85,11 @@ pub struct Table {
     /// Rows shown, not counting the header, and the most columns in one.
     pub rows: usize,
     pub cols: usize,
+    /// How table view lays it out, if not as plain tab-separated text
+    /// with a header row: BAM as SAM, say.
+    pub format: Option<crate::table::Format>,
+    /// Why it isn't all there: cut off for size, or read until damage.
+    pub note: Option<String>,
 }
 
 /// Recognizes a data file from its contents, whatever its name.
@@ -87,6 +98,9 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
     let head = read_up_to(&mut r, 512);
     if head.starts_with(b"\x93NUMPY") {
         return Some(Kind::Npy);
+    }
+    if let Some(k) = hts::detect(origin, &head) {
+        return Some(k);
     }
     if head.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
         // An OLE compound file: Excel 97-2003, or Word, Outlook, ... Which
@@ -103,6 +117,8 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
 /// to decide whether a file taken out of an archive is worth checking.
 pub fn might_be(head: &[u8]) -> bool {
     head.starts_with(b"\x93NUMPY")
+        || head.starts_with(b"BAM\x01")
+        || head.starts_with(b"BCF\x02")
         || head.starts_with(&[0xd0, 0xcf, 0x11, 0xe0])
         || head.starts_with(b"PK")
         || rdata::packing(head).is_some()
@@ -149,6 +165,7 @@ pub fn load(origin: &Origin, kind: Kind, name: &str, cancel: &AtomicBool) -> io:
         Kind::Npy => npy::load(origin, name, cancel),
         Kind::Npz => npy::load_npz(origin, cancel),
         Kind::R => rdata::load(origin, cancel),
+        Kind::Bam | Kind::Bcf => hts::load(origin, kind, cancel),
     });
     if cancel.load(Relaxed) {
         return Err(canceled());
@@ -257,10 +274,12 @@ impl Builder {
     pub fn finish(self, label: &'static str, what: &str) -> Table {
         let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         let mut about = format!("{what}: {} × {}", plural(self.rows, "row"), plural(self.cols, "column"));
+        let mut note = None;
         if self.cut {
             about += &format!(" (only the first {} are shown)", plural(self.rows, "row"));
+            note = Some(format!("Showing the first {}; the rest is too large to show", plural(self.rows, "row")));
         }
-        Table { text: self.text.into(), label, about, rows: self.rows, cols: self.cols }
+        Table { text: self.text.into(), label, about, rows: self.rows, cols: self.cols, format: None, note }
     }
 }
 

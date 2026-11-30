@@ -224,3 +224,34 @@ fn decompression_comes_before_the_preprocessor_unless_the_contents_are_binary() 
     assert_eq!(run(c, b"").stdout, bin);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn bam_and_bcf_print_as_sam_and_vcf() {
+    let mut c = lyst();
+    c.arg("samples/reads.bam");
+    let out = run(c, b"");
+    let sam: Vec<u8> = std::fs::read("samples/reads.sam").unwrap().into_iter().filter(|&b| b != b'\r').collect();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), String::from_utf8(sam).unwrap());
+
+    // The records come back as written; BCF stores floats in binary, so
+    // AF=0.10 shows as 0.1, as bcftools shows it.
+    let mut c = lyst();
+    c.arg("samples/variants.bcf");
+    let vcf = String::from_utf8(run(c, b"").stdout).unwrap();
+    let af = |info: &str| -> String {
+        let field = |kv: &str| match kv.strip_prefix("AF=") {
+            Some(x) => format!("AF={}", x.parse::<f64>().unwrap()),
+            None => kv.to_string(),
+        };
+        info.split(';').map(field).collect::<Vec<_>>().join(";")
+    };
+    let records = |s: &str| {
+        s.lines()
+            .filter(|l| !l.starts_with("##"))
+            .map(|l| l.split('\t').enumerate().map(|(i, f)| if i == 7 { af(f) } else { f.to_string() }).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let want = String::from_utf8(std::fs::read("samples/variants.vcf").unwrap()).unwrap().replace('\r', "");
+    assert_eq!(records(&vcf), records(&want));
+    assert!(vcf.starts_with("##fileformat=VCFv4.2\n"));
+}

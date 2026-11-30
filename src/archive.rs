@@ -40,6 +40,8 @@ impl Kind {
             Kind::Data(D::Npy) => "npy",
             Kind::Data(D::Npz) => "npz",
             Kind::Data(D::R) => "R",
+            Kind::Data(D::Bam) => "BAM",
+            Kind::Data(D::Bcf) => "BCF",
         }
     }
 

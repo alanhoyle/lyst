@@ -94,7 +94,8 @@ impl Document {
         d.data = Data::Shared(t.text.clone());
         d.line_starts = vec![0];
         d.index_from(0);
-        d.table = Some((crate::table::Format::data(t.label), t.about.clone()));
+        d.table = Some((t.format.unwrap_or_else(|| crate::table::Format::data(t.label)), t.about.clone()));
+        d.note = t.note.clone();
         d
     }
 

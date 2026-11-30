@@ -262,7 +262,7 @@ fn decompressed(
     };
     let mark = |mut d: Document, inner_note: Option<String>| {
         d.compressed = Some((codec, origin.len()));
-        d.note = inner_note.or_else(|| u.note.clone());
+        d.note = inner_note.or_else(|| u.note.clone()).or(d.note.take());
         Some(d)
     };
     let mut doc = if might_contain(&u.bytes) {

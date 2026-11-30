@@ -63,7 +63,7 @@ const fn named(
 
 const CSV: Format = fmt("CSV", b',', true, &[], Header::First);
 const TSV: Format = fmt("TSV", b'\t', false, &[], Header::First);
-const VCF: Format = fmt("VCF", b'\t', false, &[b"##"], Header::Hash);
+pub const VCF: Format = fmt("VCF", b'\t', false, &[b"##"], Header::Hash);
 const UCSC_META: &[&[u8]] = &[b"#", b"track", b"browser"];
 const BED: Format = named(
     "BED",
@@ -115,7 +115,7 @@ const GFF: Format = named(
     Header::Hash,
     &["seqid", "source", "type", "start", "end", "score", "strand", "phase", "attributes"],
 );
-const SAM: Format = named(
+pub const SAM: Format = named(
     "SAM",
     &[b"@"],
     Header::None,
@@ -329,6 +329,11 @@ impl Format {
     /// `#` summary lines, a header row, and names in the last column.
     pub fn listing(label: &'static str) -> Format {
         Format { wide_last: true, ..fmt(label, b'\t', false, &[b"#"], Header::First) }
+    }
+
+    /// This format under another name: BAM shown as SAM is labeled "BAM".
+    pub const fn labeled(self, label: &'static str) -> Format {
+        Format { label, ..self }
     }
 
     /// A table converted from a data file (see `data`): tab-separated,

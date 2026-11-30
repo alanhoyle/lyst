@@ -172,7 +172,15 @@ some-command | lyst
     data frames and tibbles, matrices and vectors as tables, with factors'
     levels, dates and `NA`; workspaces, lists and S4 objects list their
     contents. Functions and environments are only named
-  - The `=` page describes the table: "R data.frame x: 6 rows × 5 columns".
+  - BAM and BCF files (read with [noodles](https://github.com/zaeleus/noodles))
+    as the SAM or VCF text they hold, header included, like `samtools view -h`
+    or `bcftools view`, so they get SAM and VCF table view, sorting and
+    filtering. Reading stops after 256 MB of text, about a million short-read
+    alignments, with a message; a damaged file shows the records before the
+    damage. Index-based region queries aren't supported (yet)
+  - The `=` page describes the table: "R data.frame x: 6 rows × 5 columns",
+    "BAM file: 8 alignments, 2 reference sequences". A table too large to
+    convert whole (over 256 MB of text) shows its first rows, with a message.
     A file that can't be read this way is shown as it is, with a message
 - Hex dump mode, chosen automatically for binary files
 - Encodings: UTF-8, **CP437** (real DOS box-drawing and smiley glyphs), Latin-1,

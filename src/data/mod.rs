@@ -1,6 +1,7 @@
 //! Data files shown as tables: spreadsheets (xlsx, xls, xlsb, ods), NumPy
-//! arrays (.npy, .npz), saved R objects (.rds, .RData), and BAM and BCF
-//! (as the SAM and VCF text they hold).
+//! arrays (.npy, .npz), saved R objects (.rds, .RData), BAM and BCF (as
+//! the SAM and VCF text they hold), and images, audio and video (as their
+//! metadata).
 //!
 //! Each is recognized by its contents and converted to tab-separated text
 //! with a header row, which table view shows. A file holding several
@@ -9,6 +10,7 @@
 //! it's an `archive::Index` whose entries are the parts.
 
 pub mod hts;
+pub mod media;
 pub mod npy;
 pub mod rdata;
 pub mod sheets;
@@ -51,6 +53,8 @@ pub enum Kind {
     Bam,
     /// Binary variant calls, shown as VCF.
     Bcf,
+    /// An image, audio or video file, shown as its metadata.
+    Media(media::Media),
 }
 
 /// How a compressed R file is compressed.
@@ -110,7 +114,10 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         return zip_kind(origin);
     }
-    rdata::packing(&head).and_then(|p| rdata::is_r(origin, p).then_some(Kind::R))
+    if let Some(k) = rdata::packing(&head).and_then(|p| rdata::is_r(origin, p).then_some(Kind::R)) {
+        return Some(k);
+    }
+    media::detect(&head).map(Kind::Media)
 }
 
 /// Whether the first bytes of a file might be a data file `detect` takes,
@@ -122,6 +129,7 @@ pub fn might_be(head: &[u8]) -> bool {
         || head.starts_with(&[0xd0, 0xcf, 0x11, 0xe0])
         || head.starts_with(b"PK")
         || rdata::packing(head).is_some()
+        || media::detect(head).is_some()
 }
 
 /// What a zip holds: a workbook, NumPy arrays, or anything else (None).
@@ -166,6 +174,7 @@ pub fn load(origin: &Origin, kind: Kind, name: &str, cancel: &AtomicBool) -> io:
         Kind::Npz => npy::load_npz(origin, cancel),
         Kind::R => rdata::load(origin, cancel),
         Kind::Bam | Kind::Bcf => hts::load(origin, kind, cancel),
+        Kind::Media(m) => media::load(origin, m),
     });
     if cancel.load(Relaxed) {
         return Err(canceled());

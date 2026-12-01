@@ -42,6 +42,7 @@ impl Kind {
             Kind::Data(D::R) => "R",
             Kind::Data(D::Bam) => "BAM",
             Kind::Data(D::Bcf) => "BCF",
+            Kind::Data(D::Media(m)) => m.label,
         }
     }
 

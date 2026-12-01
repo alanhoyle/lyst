@@ -61,7 +61,8 @@ ARCHIVES, DATA AND COMPRESSED FILES
   zip and tar archives (also .tar.gz, .tar.bz2, .tar.xz, .tar.zst) list
   their contents; spreadsheets (xlsx, xls, xlsb, ods) their sheets; .npz
   files their arrays; .RData files and R lists their objects. A single
-  sheet, array or R object is a table. BAM and BCF show as SAM and VCF.
+  sheet, array or R object is a table. BAM and BCF show as SAM and VCF;
+  images, audio and video as a table of their metadata (EXIF, tags).
   Up / Down, PgUp / PgDn    select an entry in the listing
   Enter or double-click     view it (an archive inside opens as a listing)
   X or Esc                  back to the listing

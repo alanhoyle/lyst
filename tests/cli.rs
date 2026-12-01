@@ -258,6 +258,26 @@ fn bam_and_bcf_print_as_sam_and_vcf() {
     assert!(vcf.starts_with("##fileformat=VCFv4.2\n"));
 }
 
+#[test]
+fn media_files_print_their_metadata() {
+    let table = |f: &str| {
+        let mut c = lyst();
+        c.arg(f);
+        String::from_utf8(run(c, b"").stdout).unwrap()
+    };
+    let photo = table("samples/photo.jpg");
+    assert!(photo.starts_with("Section\tField\tValue\nFile\tFormat\tJPEG\nImage\tDimensions\t64 × 48\n"), "{photo}");
+    assert!(photo.contains("Exif\tExposureTime\t1/250\n"));
+    assert!(photo.contains("GPS\tPosition\t35.904500, -79.046900 (123 m)\n"));
+    let song = table("samples/tone.mp3");
+    assert!(song.contains("ID3v2\tTrack title\tA440\n"), "{song}");
+    assert!(song.contains("ID3v2\tPicture\tCover front, image/png, 16 × 16, "));
+    assert!(table("samples/tone.flac").contains("Vorbis comments\tAlbum title\tTest Tones\n"));
+    let clip = table("samples/clip.mov");
+    assert!(clip.contains("Video\tDimensions\t64 × 48\n"), "{clip}");
+    assert!(clip.contains("Video\tCreated\t2024-03-04 10:22:31 +00:00\n"));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_settings_file_is_read_before_the_command_line() {

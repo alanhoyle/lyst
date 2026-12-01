@@ -17,6 +17,9 @@ Small files for trying lyst's table view by hand (`lyst samples/people.csv`).
 | `reads.sam`, `reads.bam` | SAM alignments (`@` header lines as plain text, tags past the 11 named columns), and the same as BAM |
 | `variants.bcf` | `variants.vcf` as BCF |
 | `counts.npy`, `study.npz` | NumPy: a float matrix, and five arrays (ints, text, datetimes, booleans, a 3-D array) |
+| `photo.jpg` | A JPEG's metadata: EXIF camera, exposure and date fields, and a GPS position |
+| `tone.mp3`, `tone.flac` | Audio metadata: duration, sample rate, ID3v2 tags with a cover picture, and Vorbis comments |
+| `clip.mov` | Video metadata: duration, dimensions, creation date and location, and its audio track |
 
 The two source files are real programs that work on the data files here:
 `python3 samples/inventory.py` reads `semicolons.txt`, and
@@ -34,3 +37,6 @@ compressed copy, which lyst decompresses itself and shows as a table.
 The data files are written by the formats' own Python writers (NumPy, pandas
 with openpyxl and odfpy, pyreadr) with `samples/make-data-samples.py`; its
 docstring says how to run it.
+
+The media files are written by Pillow (the JPEG's EXIF) and ffmpeg with
+`samples/make-media-samples.py`; its docstring says how to run it.

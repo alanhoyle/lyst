@@ -179,6 +179,22 @@ some-command | lyst
     filtering. Reading stops after 256 MB of text, about a million short-read
     alignments, with a message; a damaged file shows the records before the
     damage. Index-based region queries aren't supported (yet)
+  - Images, audio and video as a table of their metadata, one row per field
+    under a section (Image, Exif, GPS, Audio, ID3v2, Video, ...), to search,
+    filter or sort like any table:
+    - Images (JPEG, PNG, GIF, WebP, TIFF, CR2, BMP, HEIF/HEIC, AVIF, JPEG XL,
+      PSD, ICO): dimensions, and EXIF (read with
+      [nom-exif](https://crates.io/crates/nom-exif)) such as camera, exposure
+      and date taken, with the GPS position in decimal degrees
+    - Audio (MP3, FLAC, Ogg, Opus, WAV, AIFF, M4A, AAC, APE; read with
+      [lofty](https://crates.io/crates/lofty)): duration, bitrate, sample rate
+      and channels, every tag, and embedded cover pictures by type and size
+    - Video (MP4, QuickTime, M4V, Matroska, WebM, AVI): duration, dimensions,
+      creation date, camera and location where recorded, and an MP4's audio
+      track and tags
+
+    To see such a file's bytes instead, give it on standard input:
+    `lyst < photo.jpg` shows a hex dump
   - The `=` page describes the table: "R data.frame x: 6 rows × 5 columns",
     "BAM file: 8 alignments, 2 reference sequences". A table too large to
     convert whole (over 256 MB of text) shows its first rows, with a message.

@@ -87,9 +87,9 @@ some-command | lyst
 - Syntax highlighting for ~200 languages (syntect with bat's syntax and theme
   collection, pure Rust, no external tools). Detected from the file name,
   extension, or shebang line; `S` toggles it. The default `ansi` theme uses your
-  terminal's palette; `--theme NAME` picks another (`--list-themes`), and
-  `--syntax rust` forces a language; add your own Sublime syntaxes and themes
-  (see below)
+  terminal's palette; `--theme NAME` picks another (`--list-themes` shows each
+  built-in theme with a line of code in it), and `--syntax rust` forces a
+  language; add your own Sublime syntaxes and themes (see below)
 - Input preprocessors, compatible with less's `LESSOPEN`/`LESSCLOSE`
   (`LYST_OPEN`/`LYST_CLOSE` take precedence; `--no-preprocess` disables).
   Supports `|cmd %s`, `||cmd %s`, the `|-` stdin variants, and the

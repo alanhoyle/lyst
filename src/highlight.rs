@@ -173,10 +173,68 @@ pub fn preload() {
     syntaxes();
 }
 
-pub fn theme_names() -> Vec<String> {
-    let mut names: Vec<String> = EmbeddedLazyThemeSet::theme_names().iter().map(|t| t.as_name().to_string()).collect();
-    names.extend(user_themes().themes.iter().map(|(n, p, _)| format!("{n}  ({})", p.display())));
-    names
+/// Every theme: its name, the file it came from (user themes), and the theme.
+fn all_themes() -> Vec<(String, Option<&'static Path>, &'static Theme)> {
+    let mut all: Vec<_> =
+        EmbeddedLazyThemeSet::theme_names().iter().map(|&t| (t.as_name().to_string(), None, themes().get(t))).collect();
+    all.extend(user_themes().themes.iter().map(|(n, p, t)| (n.clone(), Some(p.as_path()), *t)));
+    all
+}
+
+/// Shown beside each theme's name by --list-themes.
+const SAMPLE: &str = r#"fn hi(n: u8) -> &str { "hi" } // ok"#;
+
+/// The theme names for --list-themes, one per line. With `color`, each
+/// built-in theme is followed by a line of Rust highlighted in it, as lyst
+/// would show it, cut to fit `width` columns. User themes are made for their
+/// own syntaxes, so they get their file instead.
+pub fn list_themes(color: bool, width: usize) -> String {
+    let all = all_themes();
+    let name_width = all.iter().map(|(n, ..)| n.chars().count()).max().unwrap_or(0);
+    let room = width.saturating_sub(name_width + 2);
+    let mut out = String::new();
+    for (name, path, theme) in all {
+        out.push_str(&name);
+        if color && room >= 10 && path.is_none() {
+            out.push_str(&" ".repeat(name_width - name.chars().count() + 2));
+            out.push_str(&sample(theme, room));
+        }
+        if let Some(p) = path {
+            out.push_str(&format!("  ({})", p.display()));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// SAMPLE highlighted in `theme`, with ANSI escapes, at most `max` columns.
+fn sample(theme: &'static Theme, max: usize) -> String {
+    use crossterm::style::{Attribute, ContentStyle, StyledContent};
+    let cfg = HlConfig {
+        enabled: true,
+        theme,
+        theme_name: Some(String::new()),
+        force: syntaxes().find_syntax_by_extension("rs"),
+        truecolor: std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit")),
+    };
+    let doc = Document::from_bytes("sample.rs", SAMPLE.as_bytes().to_vec());
+    let Some(mut h) = DocHighlighter::detect(&doc, &cfg) else { return SAMPLE[..SAMPLE.len().min(max)].to_string() };
+    let mut out = String::new();
+    for sp in h.spans(&doc, 0) {
+        // SAMPLE is ASCII, so bytes are columns.
+        let end = sp.end.min(max);
+        if sp.start >= end {
+            break;
+        }
+        let mut style = ContentStyle { foreground_color: sp.fg, background_color: sp.bg, ..Default::default() };
+        for (on, a) in [(sp.bold, Attribute::Bold), (sp.italic, Attribute::Italic), (sp.underline, Attribute::Underlined)] {
+            if on {
+                style.attributes.set(a);
+            }
+        }
+        out.push_str(&StyledContent::new(style, &SAMPLE[sp.start..end]).to_string());
+    }
+    out
 }
 
 /// Human-readable list of syntaxes, user additions, and loading problems.
@@ -431,6 +489,26 @@ mod tests {
 
     fn cfg() -> HlConfig {
         HlConfig::new(true, None, None).unwrap()
+    }
+
+    #[test]
+    fn theme_list_shows_samples_only_in_color() {
+        let plain = list_themes(false, 200);
+        assert!(plain.lines().any(|l| l == "ansi"), "{plain}");
+        assert!(!plain.contains('\x1b') && !plain.contains("fn hi"));
+        let colored = list_themes(true, 200);
+        let strip = |l: &str| regex::Regex::new("\x1b\\[[0-9;]*m").unwrap().replace_all(l, "").into_owned();
+        let line = colored.lines().find(|l| l.starts_with("Monokai Extended ")).unwrap();
+        assert!(line.contains('\x1b'), "{line:?}");
+        assert!(strip(line).ends_with(SAMPLE), "{line:?}");
+        assert_eq!(colored.lines().count(), plain.lines().count());
+        // Cut to the width; too narrow for a sample, just names.
+        let names = all_themes().iter().map(|(n, ..)| n.len()).max().unwrap();
+        let cut = list_themes(true, names + 2 + 12);
+        // (User themes from the config directory end in their path instead.)
+        let samples = cut.lines().filter(|l| l.contains('\x1b'));
+        assert!(samples.map(strip).all(|l| l.len() <= names + 2 + 12), "{cut}");
+        assert_eq!(list_themes(true, names + 5), plain);
     }
 
     #[test]

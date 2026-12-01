@@ -177,9 +177,11 @@ fn main() -> ExitCode {
         }
     };
     if cli.list_themes {
-        for t in highlight::theme_names() {
-            println!("{t}");
-        }
+        // Samples of each theme only for people reading them, not for scripts.
+        use std::io::IsTerminal;
+        let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+        let width = terminal::size().map_or(80, |(w, _)| w as usize);
+        print!("{}", highlight::list_themes(color, width));
         return ExitCode::SUCCESS;
     }
     if cli.list_syntaxes {

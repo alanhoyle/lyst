@@ -54,6 +54,10 @@ some-command | lyst
 - File browser like LIST's opening screen: `..`, directories, then files with
   size, date and (on Unix) permissions, under a header that totals the files'
   sizes. `h` shows all its keys.
+  - Names are colored by file type as `ls` colors them: from `LS_COLORS`
+    (GNU ls; extensions too, if `dircolors` set them), else `LSCOLORS` (BSD
+    and macOS ls), else `ls`'s own defaults. `--no-ls-colors` turns this off,
+    and `--classic` keeps its DOS colors
   - Arrows/PgUp/PgDn/Home/End move, Enter views, ← or Backspace goes up, `~`
     goes home, `Q` or Esc quits
   - `/` then the start of a name jumps to it (`/` again for the next match)
@@ -232,8 +236,8 @@ comments:
 They're read before the command line, so options typed there win. Each on/off
 option has an opposite for that: `--no-wrap`, `--no-numbers`, `--no-hex`,
 `--no-regex`, `--highlight`, `--ansi`, `--mouse`, `--no-classic`, `--no-wide`,
-`--no-hidden` and `--preprocess`. `--no-config` ignores the file, and a mistake
-in it is reported with the file's name.
+`--no-hidden`, `--preprocess` and `--ls-colors`. `--no-config` ignores the
+file, and a mistake in it is reported with the file's name.
 
 Like LIST's Alt-C "cloning", **Ctrl-S** or **Alt-C**, in the viewer or the
 browser, saves the settings in effect as the defaults: wrap, line numbers, tab

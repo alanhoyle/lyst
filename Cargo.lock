@@ -854,6 +854,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lscolors"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d60e266dfb1426eb2d24792602e041131fdc0236bb7007abc0e589acafd60929"
+dependencies = [
+ "aho-corasick",
+]
+
+[[package]]
 name = "lyst"
 version = "0.3.1"
 dependencies = [
@@ -867,6 +876,7 @@ dependencies = [
  "infer",
  "libc",
  "lofty",
+ "lscolors",
  "lzma-rs",
  "memchr",
  "memmap2",

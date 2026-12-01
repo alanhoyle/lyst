@@ -20,11 +20,17 @@ pub struct Prefs {
     show_hidden: bool,
     /// Multi-column view instead of one line per file.
     pub wide: bool,
+    /// Color names by file type as ls does.
+    colors: bool,
 }
 
 impl Prefs {
     pub fn new(wide: bool) -> Self {
-        Prefs { sort: Sort::Name, show_hidden: false, wide }
+        Prefs { sort: Sort::Name, show_hidden: false, wide, colors: true }
+    }
+
+    pub fn colored(self, colors: bool) -> Self {
+        Prefs { colors, ..self }
     }
 
     pub fn sorted(self, sort: Sort) -> Self {
@@ -83,6 +89,8 @@ struct Entry {
     mode: Option<u32>,
     /// Unix owner and group ids; None elsewhere.
     owner: Option<(u32, u32)>,
+    /// The name's style by file type, as ls colors it.
+    color: Option<Style>,
 }
 
 impl Entry {
@@ -206,6 +214,8 @@ pub struct Browser {
     last_click: Option<(usize, Instant)>,
     message: Option<(String, bool)>,
     theme: Theme,
+    /// ls's colors, unless turned off or in classic colors.
+    colors: Option<crate::filecolors::FileColors>,
     width: usize,
     height: usize,
 }
@@ -235,6 +245,7 @@ impl Browser {
             last_click: None,
             message: None,
             theme: Theme::new(classic),
+            colors: (prefs.colors && !classic).then(crate::filecolors::FileColors::from_env),
             width: w as usize,
             height: h as usize,
         };
@@ -267,6 +278,7 @@ impl Browser {
                 modified: meta.modified().ok(),
                 mode: unix_mode(&meta),
                 owner: unix_owner(&meta),
+                color: self.colors.as_ref().and_then(|c| c.entry(&e, self.theme.text)),
             });
         }
         let sort = self.sort;
@@ -296,6 +308,7 @@ impl Browser {
                     modified: None,
                     mode: fs::metadata(parent).ok().and_then(|m| unix_mode(&m)),
                     owner: fs::metadata(parent).ok().and_then(|m| unix_owner(&m)),
+                    color: self.colors.as_ref().and_then(|c| c.dir(self.theme.text)),
                 },
             );
         }
@@ -373,7 +386,7 @@ impl Browser {
     }
 
     pub fn prefs(&self) -> Prefs {
-        Prefs { sort: self.sort, show_hidden: self.show_hidden, wide: self.wide }
+        Prefs { sort: self.sort, show_hidden: self.show_hidden, wide: self.wide, colors: self.colors.is_some() }
     }
 
     /// Column width and column count for the wide view.
@@ -465,6 +478,7 @@ impl Browser {
         f.seen = f.walk.count();
         f.walking = !f.walk.done();
         let root = f.walk.root.clone();
+        let (colors, base) = (&self.colors, self.theme.text);
         let selected = self.entries.get(self.sel).map(|e| e.path.clone()).filter(|_| keep);
         self.entries = hits
             .into_iter()
@@ -479,6 +493,7 @@ impl Browser {
                     mode: meta.as_ref().and_then(unix_mode),
                     owner: meta.as_ref().and_then(unix_owner),
                     modified: meta.and_then(|m| m.modified().ok()),
+                    color: colors.as_ref().and_then(|c| c.path(&path, base)),
                     name,
                     path,
                 }
@@ -969,6 +984,7 @@ impl Browser {
     fn entry_style(&self, i: usize, e: &Entry) -> crate::app::Style {
         match (i == self.sel, e.is_dir) {
             (true, _) => self.theme.select,
+            _ if self.colors.is_some() => e.color.unwrap_or(self.theme.text),
             (false, true) => self.theme.dir,
             (false, false) => self.theme.text,
         }

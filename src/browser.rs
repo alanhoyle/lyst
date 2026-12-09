@@ -83,7 +83,8 @@ struct Entry {
     path: PathBuf,
     is_dir: bool,
     is_link: bool,
-    size: u64,
+    /// None when unknown, as for an entry that couldn't be examined.
+    size: Option<u64>,
     modified: Option<SystemTime>,
     /// Unix permission bits; None elsewhere.
     mode: Option<u32>,
@@ -260,6 +261,8 @@ impl Browser {
 
     fn load(&mut self) -> io::Result<()> {
         let mut entries = Vec::new();
+        // Entries that couldn't be examined, and the first error.
+        let mut unexamined: Option<(usize, io::Error)> = None;
         for e in fs::read_dir(&self.dir)?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if !self.show_hidden && name.starts_with('.') {
@@ -268,13 +271,36 @@ impl Browser {
             let path = e.path();
             let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
             // Follow symlinks so links to directories behave like directories.
-            let Ok(meta) = fs::metadata(&path).or_else(|_| e.metadata()) else { continue };
+            let meta = match fs::metadata(&path).or_else(|_| e.metadata()) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    // A directory that can be read but not searched (r-- with
+                    // no x) lists names but can't stat them: show the names
+                    // with what the listing itself says.
+                    match &mut unexamined {
+                        Some((n, _)) => *n += 1,
+                        None => unexamined = Some((1, err)),
+                    }
+                    entries.push(Entry {
+                        name,
+                        path,
+                        is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
+                        is_link,
+                        size: None,
+                        modified: None,
+                        mode: None,
+                        owner: None,
+                        color: None,
+                    });
+                    continue;
+                }
+            };
             entries.push(Entry {
                 name,
                 path,
                 is_dir: meta.is_dir(),
                 is_link,
-                size: meta.len(),
+                size: Some(meta.len()),
                 modified: meta.modified().ok(),
                 mode: unix_mode(&meta),
                 owner: unix_owner(&meta),
@@ -304,7 +330,7 @@ impl Browser {
                     path: parent.to_path_buf(),
                     is_dir: true,
                     is_link: false,
-                    size: 0,
+                    size: None,
                     modified: None,
                     mode: fs::metadata(parent).ok().and_then(|m| unix_mode(&m)),
                     owner: fs::metadata(parent).ok().and_then(|m| unix_owner(&m)),
@@ -314,6 +340,10 @@ impl Browser {
         }
         self.entries = entries;
         self.sel = self.sel.min(self.entries.len().saturating_sub(1));
+        if let Some((n, err)) = unexamined {
+            let what = if n == 1 { "1 entry".to_string() } else { format!("{n} entries") };
+            self.error(format!("{}: can't examine {what}: {err}", self.dir.display()));
+        }
         Ok(())
     }
 
@@ -489,7 +519,7 @@ impl Browser {
                 Entry {
                     is_dir: rel.ends_with('/'),
                     is_link: meta.as_ref().is_some_and(|m| m.file_type().is_symlink()),
-                    size: meta.as_ref().map_or(0, |m| m.len()),
+                    size: meta.as_ref().map(|m| m.len()),
                     mode: meta.as_ref().and_then(unix_mode),
                     owner: meta.as_ref().and_then(unix_owner),
                     modified: meta.and_then(|m| m.modified().ok()),
@@ -932,7 +962,7 @@ impl Browser {
         // Status bar: directory on the left, counts and sort on the right.
         let dirs = self.entries.iter().filter(|e| e.is_dir && e.name != "..").count();
         let files = self.entries.iter().filter(|e| !e.is_dir).count();
-        let bytes: u64 = self.entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
+        let bytes: u64 = self.entries.iter().filter(|e| !e.is_dir).filter_map(|e| e.size).sum();
         let total = if bytes < 100_000 { format!("{bytes} bytes") } else { human_size(bytes) };
         let tagged = if self.tags.is_empty() { String::new() } else { format!("{} tagged  ", self.tags.len()) };
         let right = match &self.find {
@@ -1036,7 +1066,11 @@ impl Browser {
                 }
                 p.text(style, &name);
                 p.text(style, &" ".repeat(name_w.saturating_sub(name.width())));
-                let size = if e.is_dir { "<DIR>".to_string() } else { human_size(e.size) };
+                let size = match e.size {
+                    _ if e.is_dir => "<DIR>".to_string(),
+                    Some(n) => human_size(n),
+                    None => "?".to_string(),
+                };
                 let date = e.modified.map(format_time).unwrap_or_default();
                 let meta_style = if i == self.sel { self.theme.select } else { self.theme.gutter };
                 p.text(meta_style, &format!(" {size:>7}  {date:<16}"));
@@ -1140,7 +1174,11 @@ impl Browser {
                 // for the selection.
                 let mut info = String::new();
                 if let Some(e) = self.entries.get(self.sel) {
-                    let size = if e.is_dir { "<DIR>".to_string() } else { format!("{} bytes", e.size) };
+                    let size = match e.size {
+                        _ if e.is_dir => "<DIR>".to_string(),
+                        Some(n) => format!("{n} bytes"),
+                        None => "size unknown".to_string(),
+                    };
                     let date = e.modified.map(format_time).unwrap_or_default();
                     let mode = e.mode.map(|m| format!("  {}", crate::usage::mode_string(m))).unwrap_or_default();
                     let owner = owner_text(e.owner);

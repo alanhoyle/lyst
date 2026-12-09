@@ -111,9 +111,12 @@ lists every key.
 - Syntax highlighting for ~200 languages (syntect with bat's syntax and theme
   collection, pure Rust, no external tools). Detected from the file name,
   extension, or shebang line; `S` toggles it. The default `ansi` theme uses your
-  terminal's palette; `--theme NAME` picks another (`--list-themes` shows each
-  built-in theme with a line of code in it), and `--syntax rust` forces a
-  language; add your own Sublime syntaxes and themes (see below)
+  terminal's palette. `K` opens a theme picker: each theme is shown on a line
+  of code, and on the file itself as you move to it; Enter keeps it, Esc goes
+  back, and Ctrl-S saves it as the default. `--theme NAME` picks one from the
+  command line (`--list-themes` shows each built-in theme with a line of code
+  in it), and `--syntax rust` forces a language; add your own Sublime syntaxes
+  and themes (see below)
 - Input preprocessors, compatible with less's `LESSOPEN`/`LESSCLOSE`
   (`LYST_OPEN`/`LYST_CLOSE` take precedence; `--no-preprocess` disables).
   Supports `|cmd %s`, `||cmd %s`, the `|-` stdin variants, and the

@@ -19,6 +19,7 @@ mod rows;
 mod search;
 mod settings;
 mod table;
+mod themepick;
 mod usage;
 mod ui;
 

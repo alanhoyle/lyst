@@ -3,6 +3,7 @@
 use crate::doc::Document;
 use crate::encoding::{self, AnsiStyle, Cell, CellKind, Encoding};
 use crate::highlight::{self, DocHighlighter, HlConfig, Span};
+use crate::themepick::{Pick, ThemePicker};
 use crate::rows::{self, Op};
 use crate::search::{Match, Search};
 use crate::table::{Format, RowKind, TCell, Table};
@@ -42,6 +43,10 @@ DISPLAY
   E                         cycle encoding: UTF-8, CP437, Latin-1, 7-bit
   #                         toggle line numbers
   S                         toggle syntax highlighting
+  K                         choose a highlighting theme: each is shown on a
+                            line of code, and on this file as you move to
+                            it; Enter keeps it, Esc goes back. Ctrl-S
+                            saves it as the default
   C                         toggle ANSI color escapes (auto-detected)
   T                         follow mode: keep reading as the file grows
   D                         table view for delimited text; on by default for
@@ -466,6 +471,8 @@ enum Mode {
     /// File information (`=`), shown like the help page.
     Info { scroll: usize },
     Mark { set: bool },
+    /// The theme picker (`K`).
+    Themes(Box<ThemePicker>),
 }
 
 pub struct App {
@@ -1546,6 +1553,61 @@ impl App {
             Mode::Info { scroll } => self.key_page(k, scroll, true),
             Mode::Mark { set } => self.key_mark(k, set),
             Mode::Prompt { kind, input, hist } => self.key_prompt(k, kind, input, hist),
+            Mode::Themes(mut p) => {
+                let pick = p.key(k);
+                self.picked(pick, p);
+            }
+        }
+    }
+
+    /// `K`: opens the theme picker, with the file highlighted while it's open.
+    fn open_themes(&mut self) {
+        let picker = ThemePicker::new(self.opts.highlight.clone());
+        let mut shown = self.opts.highlight.clone();
+        shown.enabled = true;
+        self.set_highlight(shown);
+        self.mode = Mode::Themes(Box::new(picker));
+    }
+
+    fn picked(&mut self, pick: Pick, p: Box<ThemePicker>) {
+        match pick {
+            Pick::Stay => self.mode = Mode::Themes(p),
+            Pick::Preview => {
+                match p.saved.with_theme(p.selected()) {
+                    Ok(cfg) => self.set_highlight(cfg),
+                    Err(e) => self.error(e),
+                }
+                self.mode = Mode::Themes(p);
+            }
+            // Highlighting stays on, as it was shown in the picker.
+            Pick::Keep if p.unchanged() => self.flash(format!("Theme unchanged: {}", p.selected())),
+            Pick::Keep => self.flash(format!("Theme: {} (Ctrl-S saves it as the default)", p.selected())),
+            Pick::Cancel => {
+                self.set_highlight(p.saved);
+                self.flash("Theme unchanged");
+            }
+        }
+    }
+
+    /// Uses `cfg` for highlighting in every open file, so the theme
+    /// follows to the next file, archive member or filtered view.
+    fn set_highlight(&mut self, cfg: HlConfig) {
+        fn retheme(v: &mut View, cfg: &HlConfig) {
+            if let Some(h) = &mut v.hl {
+                h.retheme(cfg);
+            }
+            if let Some(d) = &mut v.derived {
+                retheme(&mut d.base_view, cfg);
+            }
+        }
+        self.opts.highlight = cfg;
+        let cfg = &self.opts.highlight;
+        retheme(&mut self.view, cfg);
+        for (_, v) in &mut self.stack {
+            retheme(v, cfg);
+        }
+        for (_, v) in self.slots.iter_mut().filter_map(|s| s.parked.as_mut()) {
+            retheme(v, cfg);
         }
     }
 
@@ -1686,6 +1748,7 @@ impl App {
             KeyCode::Char(']') => self.switch_file(self.cur + 1),
             KeyCode::Char('[') => {}
             KeyCode::F(1) | KeyCode::Char('?' | 'h') => self.mode = Mode::Help { scroll: 0 },
+            KeyCode::Char('K') => self.open_themes(),
             _ => {}
         }
     }
@@ -1709,6 +1772,13 @@ impl App {
             };
             self.mode = if info { Mode::Info { scroll } } else { Mode::Help { scroll } };
             return true;
+        }
+        if let Mode::Themes(_) = self.mode {
+            let Mode::Themes(mut p) = std::mem::replace(&mut self.mode, Mode::Normal) else { unreachable!() };
+            let pick = p.mouse(m);
+            let changed = pick != Pick::Stay;
+            self.picked(pick, p);
+            return changed;
         }
         if !matches!(self.mode, Mode::Normal) {
             return false;
@@ -1911,6 +1981,7 @@ impl App {
                 self.draw_text(out)?;
             }
         }
+        self.draw_themes(out)?;
         self.draw_status(out)?;
         self.draw_bottom(out)?;
         queue!(out, terminal::EndSynchronizedUpdate)?;
@@ -1926,17 +1997,7 @@ impl App {
     }
 
     fn syntax_style(&self, spans: &[Span], byte: usize) -> Style {
-        match highlight::span_at(spans, byte) {
-            Some(s) => Style {
-                fg: s.fg.unwrap_or(self.theme.text.fg),
-                bg: s.bg.unwrap_or(self.theme.text.bg),
-                bold: s.bold,
-                italic: s.italic,
-                underline: s.underline,
-                ..self.theme.text
-            },
-            None => self.theme.text,
-        }
+        span_style(self.theme.text, spans, byte)
     }
 
     fn style_at(&self, matches: &[(usize, usize, bool)], byte: usize, base: Style) -> Style {
@@ -2189,6 +2250,18 @@ impl App {
         Ok(())
     }
 
+    /// The theme picker, over the bottom of the text, while it's open.
+    fn draw_themes(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let rows = self.text_rows();
+        let highlighted = self.view.hl.is_some() && !self.view.hex && self.view.table.is_none() && !self.view.ansi;
+        let note = if highlighted { "" } else { "  (this view isn't highlighted)" };
+        let (width, theme) = (self.width, &self.theme);
+        let Mode::Themes(p) = &mut self.mode else { return Ok(()) };
+        let height = p.height(rows);
+        // Text rows are screen rows 1..=rows.
+        p.draw(out, rows + 1 - height, height, width, theme, note)
+    }
+
     fn draw_status(&self, out: &mut impl Write) -> io::Result<()> {
         let mut flags = vec![self.opts.encoding.label()];
         if self.view.hex {
@@ -2235,6 +2308,8 @@ impl App {
             "Help ".to_string()
         } else if matches!(self.mode, Mode::Info { .. }) {
             "File info ".to_string()
+        } else if matches!(self.mode, Mode::Themes(_)) {
+            "Themes ".to_string()
         } else if self.view.hex {
             let (_, end) = self.visible_range();
             let pct = if self.doc.len() == 0 { 100 } else { end * 100 / self.doc.len() };
@@ -2309,6 +2384,10 @@ impl App {
             None if matches!(self.mode, Mode::Help { .. } | Mode::Info { .. }) => {
                 p.text(self.theme.hint, " Up/Down/PgUp/PgDn scroll · any other key returns")
             }
+            None if matches!(self.mode, Mode::Themes(_)) => p.text(
+                self.theme.hint,
+                " Up/Down Preview  A-Z Jump to a name  Enter Keep  Esc Cancel",
+            ),
             None if self.view.row.is_some() && !self.view.hex => p.text(
                 self.theme.hint,
                 if self.stack.is_empty() {
@@ -2350,6 +2429,21 @@ fn apply_ansi(base: Style, a: &AnsiStyle) -> Style {
         underline: base.underline || a.underline,
         dim: base.dim || a.dim,
         reverse: base.reverse || a.reverse,
+    }
+}
+
+/// The style of the highlighted text at `byte`, over plain text's `base`.
+pub(crate) fn span_style(base: Style, spans: &[Span], byte: usize) -> Style {
+    match highlight::span_at(spans, byte) {
+        Some(s) => Style {
+            fg: s.fg.unwrap_or(base.fg),
+            bg: s.bg.unwrap_or(base.bg),
+            bold: s.bold,
+            italic: s.italic,
+            underline: s.underline,
+            ..base
+        },
+        None => base,
     }
 }
 
@@ -2788,7 +2882,15 @@ mod tests {
                     chars.next();
                     if p.is_ascii_alphabetic() {
                         if p == 'H' {
-                            y = params.split(';').next().and_then(|r| r.parse::<usize>().ok()).unwrap_or(1) - 1;
+                            let mut at = params.split(';').map(|n| n.parse::<usize>().unwrap_or(1));
+                            y = at.next().unwrap_or(1) - 1;
+                            // Rows are drawn whole from column 1, so drawing
+                            // one again (as the theme picker does) replaces it.
+                            if at.next().unwrap_or(1) == 1
+                                && let Some(r) = rows.get_mut(y)
+                            {
+                                r.clear();
+                            }
                         }
                         break;
                     }
@@ -3057,4 +3159,55 @@ mod tests {
         assert_eq!(mime_type(b""), "not recognized from its contents");
     }
 
+    #[test]
+    fn capital_k_picks_a_theme_previewed_on_the_file() {
+        let rust = b"fn main() {\n    let s = \"hi\"; // greet\n}\n";
+        let first_spans = |a: &mut App| {
+            let h = a.view.hl.as_mut().expect("Rust is highlighted");
+            h.spans(&a.doc, 1).iter().map(|s| s.fg).collect::<Vec<_>>()
+        };
+        // Highlighting off: the picker turns it on while open.
+        let mut a = app(b"", opts());
+        a.doc = Document::from_bytes("main.rs", rust.to_vec());
+        a.view = a.fresh_view();
+        let ansi = first_spans(&mut a);
+        a.on_key(key('K'));
+        assert!(a.opts.highlight.enabled);
+        let s = screen(&mut a);
+        assert!(s[0].ends_with("Themes"), "status: {}", s[0]);
+        let title = s.iter().position(|r| r.starts_with(" Theme: ansi")).unwrap_or_else(|| panic!("no title row: {s:#?}"));
+        assert!(s[title + 1..].iter().any(|r| r.contains(highlight::SAMPLE)), "samples: {s:?}");
+        assert!(s[24].contains("Enter Keep"), "bottom: {}", s[24]);
+        // The file stays in view above the picker.
+        assert_eq!(s[1], "fn main() {");
+
+        // Moving previews the theme on the file; a letter jumps by name.
+        a.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_ne!(a.opts.highlight.current_theme(), "ansi");
+        a.on_key(key('M'));
+        assert!(a.opts.highlight.current_theme().starts_with('M'), "{}", a.opts.highlight.current_theme());
+        assert_ne!(first_spans(&mut a), ansi, "the file is shown in the new theme");
+
+        // Esc goes back to the theme, and highlighting, from before.
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(a.mode, Mode::Normal));
+        assert!(!a.opts.highlight.enabled && a.opts.highlight.theme_name().is_none());
+        assert_eq!(first_spans(&mut a), ansi);
+
+        // Enter keeps the theme, as if chosen with --theme, so Ctrl-S saves it.
+        a.on_key(key('K'));
+        a.on_key(key('M'));
+        let chosen = a.opts.highlight.current_theme().to_string();
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(a.mode, Mode::Normal));
+        assert_eq!(a.opts.highlight.theme_name(), Some(chosen.as_str()));
+        assert!(a.opts.highlight.enabled);
+        assert!(a.message.as_ref().is_some_and(|(m, _)| m.contains("Ctrl-S")), "{:?}", a.message);
+
+        // A file that isn't highlighted still gets the samples, with a note.
+        let mut a = named("people.csv", b"name,age\nann,3\n");
+        a.on_key(key('K'));
+        let s = screen(&mut a);
+        assert!(s.iter().any(|r| r.contains("isn't highlighted")), "{s:?}");
+    }
 }

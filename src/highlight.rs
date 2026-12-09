@@ -181,8 +181,59 @@ fn all_themes() -> Vec<(String, Option<&'static Path>, &'static Theme)> {
     all
 }
 
-/// Shown beside each theme's name by --list-themes.
-const SAMPLE: &str = r#"fn hi(n: u8) -> &str { "hi" } // ok"#;
+/// The theme used when none is chosen: the terminal's own palette.
+const DEFAULT_THEME: &str = "ansi";
+
+/// The theme called `name`: a user theme, else a built-in one.
+fn find_theme(name: &str) -> Option<&'static Theme> {
+    let embedded = || {
+        let t = EmbeddedLazyThemeSet::theme_names().iter().copied().find(|t| t.as_name() == name)?;
+        Some(themes().get(t))
+    };
+    user_themes().find(name).or_else(embedded)
+}
+
+/// A theme the picker offers.
+pub struct ThemeChoice {
+    pub name: String,
+    /// The file a user theme came from; None for built-in themes.
+    pub path: Option<PathBuf>,
+    /// SAMPLE highlighted in the theme (built-in themes only, as in
+    /// --list-themes: user themes are made for their own syntaxes).
+    pub sample: Vec<Span>,
+}
+
+/// Every theme, as --list-themes lists them, with samples for the picker.
+pub fn theme_choices(truecolor: bool) -> Vec<ThemeChoice> {
+    all_themes()
+        .into_iter()
+        .map(|(name, path, theme)| ThemeChoice {
+            sample: if path.is_none() { sample_spans(theme, truecolor) } else { Vec::new() },
+            path: path.map(Path::to_path_buf),
+            name,
+        })
+        .collect()
+}
+
+/// Shown beside each theme's name by --list-themes and the picker.
+pub const SAMPLE: &str = r#"fn hi(n: u8) -> &str { "hi" } // ok"#;
+
+/// SAMPLE's spans when highlighted in `theme`.
+fn sample_spans(theme: &'static Theme, truecolor: bool) -> Vec<Span> {
+    let cfg = HlConfig {
+        enabled: true,
+        theme,
+        theme_name: Some(String::new()),
+        force: syntaxes().find_syntax_by_extension("rs"),
+        truecolor,
+    };
+    let doc = Document::from_bytes("sample.rs", SAMPLE.as_bytes().to_vec());
+    DocHighlighter::detect(&doc, &cfg).map(|mut h| h.spans(&doc, 0)).unwrap_or_default()
+}
+
+fn truecolor_terminal() -> bool {
+    std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"))
+}
 
 /// The theme names for --list-themes, one per line. With `color`, each
 /// built-in theme is followed by a line of Rust highlighted in it, as lyst
@@ -210,17 +261,12 @@ pub fn list_themes(color: bool, width: usize) -> String {
 /// SAMPLE highlighted in `theme`, with ANSI escapes, at most `max` columns.
 fn sample(theme: &'static Theme, max: usize) -> String {
     use crossterm::style::{Attribute, ContentStyle, StyledContent};
-    let cfg = HlConfig {
-        enabled: true,
-        theme,
-        theme_name: Some(String::new()),
-        force: syntaxes().find_syntax_by_extension("rs"),
-        truecolor: std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit")),
-    };
-    let doc = Document::from_bytes("sample.rs", SAMPLE.as_bytes().to_vec());
-    let Some(mut h) = DocHighlighter::detect(&doc, &cfg) else { return SAMPLE[..SAMPLE.len().min(max)].to_string() };
+    let spans = sample_spans(theme, truecolor_terminal());
+    if spans.is_empty() {
+        return SAMPLE[..SAMPLE.len().min(max)].to_string();
+    }
     let mut out = String::new();
-    for sp in h.spans(&doc, 0) {
+    for sp in spans {
         // SAMPLE is ASCII, so bytes are columns.
         let end = sp.end.min(max);
         if sp.start >= end {
@@ -279,13 +325,26 @@ impl HlConfig {
         self.theme_name.as_deref()
     }
 
+    /// The name of the theme in use when a syntax doesn't bring its own.
+    pub fn current_theme(&self) -> &str {
+        self.theme_name.as_deref().unwrap_or(DEFAULT_THEME)
+    }
+
+    /// Whether 24-bit colors are shown as they are (else the nearest of 256).
+    pub fn truecolor(&self) -> bool {
+        self.truecolor
+    }
+
+    /// These settings with highlighting on, in the theme called `name`, as if
+    /// it had been chosen with --theme.
+    pub fn with_theme(&self, name: &str) -> Result<Self, String> {
+        let theme = find_theme(name).ok_or_else(|| format!("unknown theme '{name}' (see --list-themes)"))?;
+        Ok(HlConfig { enabled: true, theme, theme_name: Some(name.to_string()), ..self.clone() })
+    }
+
     pub fn new(enabled: bool, theme: Option<&str>, syntax: Option<&str>) -> Result<Self, String> {
-        let name = theme.unwrap_or("ansi");
-        let embedded = || {
-            let t = EmbeddedLazyThemeSet::theme_names().iter().copied().find(|t| t.as_name() == name)?;
-            Some(themes().get(t))
-        };
-        let Some(theme_ref) = user_themes().find(name).or_else(embedded) else {
+        let name = theme.unwrap_or(DEFAULT_THEME);
+        let Some(theme_ref) = find_theme(name) else {
             return Err(format!("unknown theme '{name}' (see --list-themes)"));
         };
         let force = match syntax {
@@ -297,7 +356,7 @@ impl HlConfig {
             ),
             None => None,
         };
-        let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"));
+        let truecolor = truecolor_terminal();
         Ok(HlConfig { enabled, theme: theme_ref, theme_name: theme.map(String::from), force, truecolor })
     }
 }
@@ -329,6 +388,8 @@ pub struct DocHighlighter {
     set: &'static SyntaxSet,
     syntax: &'static SyntaxReference,
     theme: &'static Theme,
+    /// The theme the syntax asks for, if it brings one; --theme overrides it.
+    own_theme: Option<&'static Theme>,
     truecolor: bool,
     /// Parser state at the start of each chunk of `STRIDE` lines.
     checkpoints: HashMap<usize, State>,
@@ -359,21 +420,28 @@ impl DocHighlighter {
         if syntax.name == "Plain Text" {
             return None;
         }
-        // Like Sublime, a syntax can bring its own color scheme.
-        let theme = match assets.syntax_themes.get(&syntax.name) {
-            Some(t) if cfg.theme_name.is_none() => t,
-            _ => cfg.theme,
-        };
         let mut h = DocHighlighter {
             set: ss,
             syntax,
-            theme,
+            theme: cfg.theme,
+            // Like Sublime, a syntax can bring its own color scheme.
+            own_theme: assets.syntax_themes.get(&syntax.name).copied(),
             truecolor: cfg.truecolor,
             checkpoints: HashMap::new(),
             chunks: HashMap::new(),
         };
-        h.reset();
+        h.retheme(cfg);
         Some(h)
+    }
+
+    /// Switches to `cfg`'s theme (or the syntax's own, unless one was chosen).
+    pub fn retheme(&mut self, cfg: &HlConfig) {
+        self.theme = match self.own_theme {
+            Some(t) if cfg.theme_name.is_none() => t,
+            _ => cfg.theme,
+        };
+        self.truecolor = cfg.truecolor;
+        self.reset();
     }
 
     pub fn name(&self) -> &str {

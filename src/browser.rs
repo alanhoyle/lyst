@@ -1788,4 +1788,41 @@ mod tests {
     fn unreadable_directory_is_an_error() {
         assert!(Browser::new(Path::new("/definitely/not/here"), false, Prefs::new(false)).is_err());
     }
+
+    /// A directory that can be read but not searched (r-- or r-S) lists
+    /// names that can't be stat'ed: show them, and say why details are missing.
+    #[cfg(unix)]
+    #[test]
+    fn readable_but_unsearchable_directory_lists_names_with_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root ignores permissions, so there's nothing to test.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lyst-browser-noexec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), vec![b'x'; 600]).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let result = Browser::new(&dir, false, Prefs::new(false));
+        // Restore permissions before asserting, so a failure still cleans up.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut b = result.unwrap();
+        let entries: Vec<_> = b.entries.iter().map(|e| (e.name.as_str(), e.is_dir, e.size)).collect();
+        assert!(entries.contains(&("a.txt", false, None)), "{entries:?}");
+        // The listing's own file types still mark directories.
+        assert!(entries.contains(&("sub", true, None)), "{entries:?}");
+        let (msg, is_error) = b.message.clone().expect("a message about the missing details");
+        assert!(is_error && msg.contains("can't examine 2 entries"), "{msg}");
+
+        b.resize(80, 8);
+        b.select_name("a.txt");
+        let s = screen(&mut b);
+        assert!(s.contains("a.txt") && s.contains("sub/"), "{s}");
+        // An unknown size shows as "?" in the size column, not as 0.
+        assert!(s.contains("       ?  "), "{s}");
+    }
 }

@@ -49,6 +49,26 @@ lyst file.txt other.log
 some-command | lyst
 ```
 
+lyst writes only two files: the list of recently visited directories (see the
+browser's `J` below) and, when you save them, your [settings](#settings).
+
+## Try it
+
+The [samples](samples/README.md) folder holds small files in most of the formats
+lyst reads. From a clone of this repository (they aren't part of a binary
+install):
+
+```shell
+lyst samples                  # browse: arrows move, Enter views, ← goes up
+lyst samples/variants.vcf     # a table: ←/→ pick a column, < or > sort, & filters
+lyst samples/project.tar.gz   # an archive: Enter views a member, X returns
+```
+
+The table keys work the same on a file opened from an archive, a compressed
+file (`gzip -k samples/variants.vcf`, then `lyst samples/variants.vcf.gz`), a
+spreadsheet (`samples/study.xlsx`) or a BAM file (`samples/reads.bam`). `h`
+lists every key.
+
 ## Features
 
 - File browser like LIST's opening screen: `..`, directories, then files with
@@ -66,7 +86,7 @@ some-command | lyst
     appear in the path
   - `J` prompts for a directory to go to, with suggestions and Tab completion;
     left empty, it lists recently visited directories, which are remembered
-    between runs (in `~/.local/state/lyst/dirs`, the only file lyst writes). `-`
+    between runs (in `~/.local/state/lyst/dirs`). `-`
     goes back to the previous directory
   - Space tags files; Enter then views just the tagged ones, with `[`/`]`
     stepping through them. Esc clears the tags
@@ -148,7 +168,12 @@ some-command | lyst
   contents (with [`infer`](https://crates.io/crates/infer))
 - ANSI color escapes rendered as colors when present (like `less -R`), e.g.
   `git log --color | lyst`; `C` toggles, `--no-ansi` disables
-- Opens huge files instantly (memory-mapped, line index built with `memchr`)
+- Opens large files quickly: they're memory-mapped rather than read in, and
+  the line index is built with `memchr`. The index still takes 8 bytes per
+  line (about 800 MB for 100 million lines), and compressed files are
+  decompressed into memory, up to 1 GB.
+  [docs/plans/large-files.md](docs/plans/large-files.md) plans reading both in
+  pieces
 - Single-key LIST-style commands: `F` find, `A` again, `L` go to line, `w` wrap,
   `H` hex, `X` exit, `h` help; vi-style `j`/`k`/`g`/`G`/`/`/`n`/`N` also work
 - Literal or regex search (`R`), smart case, match highlighting, wraps around

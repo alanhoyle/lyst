@@ -495,6 +495,8 @@ pub struct App {
     theme: Theme,
     search: Option<Search>,
     last_dir: Dir,
+    /// In follow mode, the file has gone (rotated away, not yet replaced).
+    follow_missing: bool,
     history: Vec<String>,
     mode: Mode,
     message: Option<(String, bool)>,
@@ -537,6 +539,7 @@ impl App {
             theme,
             search: None,
             last_dir: Dir::Forward,
+            follow_missing: false,
             history: Vec::new(),
             mode: Mode::Normal,
             message: None,
@@ -986,10 +989,10 @@ impl App {
         row("Type", kind);
         // From the file's own first bytes, so a compressed file read through
         // a preprocessor still shows as compressed.
-        let head = match &path {
-            Some(p) => file_head(p),
-            None => doc.bytes()[..doc.len().min(HEAD)].to_vec(),
-        };
+        let head = path
+            .as_deref()
+            .and_then(file_head)
+            .unwrap_or_else(|| doc.bytes()[..doc.len().min(HEAD)].to_vec());
         row("MIME type", mime_type(&head));
         if view.ansi {
             row("Colors", "ANSI escapes (C toggles)".into());
@@ -1405,8 +1408,13 @@ impl App {
         if !self.opts.follow {
             return false;
         }
-        match self.doc.reload() {
-            Ok(Reload::Unchanged) => false,
+        let reloaded = self.doc.reload();
+        let back = reloaded.is_ok() && std::mem::take(&mut self.follow_missing);
+        if back {
+            self.flash(format!("{} is back", self.doc.name));
+        }
+        match reloaded {
+            Ok(Reload::Unchanged) => back,
             Ok(how) => {
                 if how == Reload::Replaced {
                     // Lines and offsets from the old contents don't apply:
@@ -1423,6 +1431,16 @@ impl App {
                     h.reset();
                 }
                 self.go_end();
+                true
+            }
+            // Log rotation can leave the name missing for a moment: keep
+            // showing what was there and keep looking for the new file.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if self.follow_missing {
+                    return false;
+                }
+                self.follow_missing = true;
+                self.flash(format!("{} is gone; waiting for it to come back", self.doc.name));
                 true
             }
             Err(e) => {
@@ -2549,13 +2567,16 @@ impl Painter {
 /// `infer` knows.
 const HEAD: usize = 8192;
 
-fn file_head(path: &std::path::Path) -> Vec<u8> {
+/// The first bytes of a regular file. None for anything else: a named
+/// pipe has been read already, and opening it again would wait for a writer.
+fn file_head(path: &std::path::Path) -> Option<Vec<u8>> {
     use std::io::Read;
-    let mut head = Vec::with_capacity(HEAD);
-    if let Ok(f) = std::fs::File::open(path) {
-        let _ = f.take(HEAD as u64).read_to_end(&mut head);
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
     }
-    head
+    let mut head = Vec::with_capacity(HEAD);
+    let _ = std::fs::File::open(path).ok()?.take(HEAD as u64).read_to_end(&mut head);
+    Some(head)
 }
 
 /// The MIME type recognized from a file's first bytes, with the usual
@@ -2717,6 +2738,52 @@ mod tests {
         assert_eq!(a.view.table.as_ref().and_then(|t| t.header), Some(1));
         a.draw(&mut Vec::new()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follow_waits_while_a_rotated_file_is_missing() {
+        let dir = std::env::temp_dir().join(format!("lyst-follow-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.log");
+        std::fs::write(&path, "old\n").unwrap();
+        let src = Source::Path(path.clone());
+        let doc = src.load().unwrap();
+        let mut o = opts();
+        o.follow = true;
+        let mut a = App::new(vec![src], 0, doc, o);
+        a.resize(80, 25);
+
+        // Renamed away; the new file isn't there yet.
+        std::fs::rename(&path, dir.join("app.log.1")).unwrap();
+        assert!(a.tick(), "says so once");
+        assert!(!a.tick(), "then waits quietly");
+        assert!(a.opts.follow);
+        assert_eq!(a.doc.line(0).1, b"old", "still showing what was there");
+
+        std::fs::write(&path, "new\nlines\n").unwrap();
+        assert!(a.tick());
+        assert_eq!((a.doc.line(0).1, a.doc.line(1).1), (&b"new"[..], &b"lines"[..]));
+        assert!(matches!(&a.message, Some((m, false)) if m.contains("is back")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_information_and_editing_do_not_reopen_a_named_pipe() {
+        let path = std::env::temp_dir().join(format!("lyst-info-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a valid C string naming a path; mkfifo only creates it.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // Opening the pipe would wait for a writer that never comes.
+        assert_eq!(file_head(&path), None);
+        // Nor does editing it (V), which checks for binary contents first.
+        let mut a = App::new(vec![Source::Path(path.clone())], 0, Document::from_bytes("fifo", b"x\n".to_vec()), opts());
+        a.request_edit(None);
+        assert!(a.want_edit.is_none());
+        assert!(matches!(&a.message, Some((m, true)) if m.contains("not a regular file")), "{:?}", a.message);
+        assert!(file_head(std::path::Path::new("samples/project.zip")).is_some_and(|h| h.starts_with(b"PK")));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

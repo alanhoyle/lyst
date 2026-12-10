@@ -71,6 +71,10 @@ struct Stamp {
     tail: Vec<u8>,
 }
 
+/// Largest file `reload` re-indexes whole to check that it was only
+/// appended to; past this, the `Stamp`'s samples are trusted.
+const VERIFY_LIMIT: usize = 256 << 20;
+
 /// Bytes of each end of the file kept in a `Stamp`.
 const SAMPLE: usize = 256;
 
@@ -260,19 +264,21 @@ impl Document {
             return Ok(Reload::Unchanged);
         }
         let data = load(&path)?;
-        let appended = stamp.appended_to(&meta, slice(&data));
+        let same_ends = stamp.appended_to(&meta, slice(&data));
         self.data = data;
         self.stamp = Some(Stamp::new(&meta, self.bytes()));
-        if appended {
-            // Existing line starts are still valid; rescan from the last one.
+        if same_ends && self.len() > VERIFY_LIMIT {
+            // Too big to re-index on every change: trust the samples, keep
+            // the line starts and rescan from the last one.
             let last = *self.line_starts.last().unwrap();
             self.index_from(last);
-            Ok(Reload::Appended)
-        } else {
-            self.line_starts = vec![0];
-            self.index_from(0);
-            Ok(Reload::Replaced)
+            return Ok(Reload::Appended);
         }
+        // Index afresh. It was an append only if every old line start is
+        // still one (a line break changed in the middle means it wasn't).
+        let old = std::mem::replace(&mut self.line_starts, vec![0]);
+        self.index_from(0);
+        Ok(if same_ends && self.line_starts.starts_with(&old) { Reload::Appended } else { Reload::Replaced })
     }
 
     fn index_from(&mut self, start: usize) {
@@ -435,6 +441,26 @@ mod tests {
         assert_eq!(d.line_count(), 3);
         assert_eq!(d.line(0).1, b"a much longer first line");
         assert_eq!(d.line(2).1, b"c");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reload_notices_a_line_break_changed_in_the_middle() {
+        let path = std::env::temp_dir().join(format!("lyst-doc-middle-{}.txt", std::process::id()));
+        let mut text = "x".repeat(600);
+        text.insert(300, '\n');
+        write(&path, &format!("{text}\n"), 0);
+        let mut d = Document::open(&path).unwrap();
+        assert_eq!(d.line_count(), 2);
+        // The line break moves, outside the sampled ends, and the file grows.
+        let mut moved = "x".repeat(600);
+        moved.insert(400, '\n');
+        write(&path, &format!("{moved}\nmore\n"), 1);
+        assert_eq!(d.reload().unwrap(), Reload::Replaced);
+        assert_eq!(d.line_count(), 3);
+        assert_eq!(d.line(0).1.len(), 400);
+        assert_eq!(d.line(1).1.len(), 200);
+        assert_eq!(d.line(2).1, b"more");
         let _ = std::fs::remove_file(&path);
     }
 

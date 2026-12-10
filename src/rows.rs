@@ -88,18 +88,90 @@ pub fn compare(a: &[u8], b: &[u8]) -> Ordering {
         (false, true) => return Ordering::Less,
         _ => {}
     }
-    // Integers compare exactly: as f64, 9007199254740993 and
-    // 9007199254740992 are the same number.
-    let int = |s: &[u8]| std::str::from_utf8(s).ok()?.parse::<i128>().ok();
-    if let (Some(x), Some(y)) = (int(a), int(b)) {
-        return x.cmp(&y);
-    }
     let num = |s: &[u8]| std::str::from_utf8(s).ok()?.parse::<f64>().ok().filter(|n| !n.is_nan());
     match (num(a), num(b)) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
+        // Rounding to f64 never reverses an order, but can make different
+        // numbers equal (9007199254740993 and 9007199254740992): those are
+        // settled from their digits.
+        (Some(x), Some(y)) => match x.partial_cmp(&y) {
+            Some(Ordering::Equal) => match (Decimal::parse(a), Decimal::parse(b)) {
+                (Some(p), Some(q)) => p.cmp(&q),
+                _ => Ordering::Equal,
+            },
+            o => o.unwrap_or_else(|| x.total_cmp(&y)),
+        },
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => natural(a, b),
+    }
+}
+
+/// A number in decimal notation, exactly: `0.digits × 10^exp`, with no
+/// leading or trailing zeros in `digits` (none at all for zero).
+#[derive(PartialEq, Eq)]
+struct Decimal {
+    negative: bool,
+    digits: Vec<u8>,
+    exp: i64,
+}
+
+impl Decimal {
+    /// Parses what `f64` parses, except infinity: `-12.5`, `+.5`, `1e-3`.
+    fn parse(s: &[u8]) -> Option<Decimal> {
+        let (negative, s) = match s.first() {
+            Some(b'-') => (true, &s[1..]),
+            Some(b'+') => (false, &s[1..]),
+            _ => (false, s),
+        };
+        let (mantissa, exp) = match s.iter().position(|&c| c == b'e' || c == b'E') {
+            Some(i) => (&s[..i], std::str::from_utf8(&s[i + 1..]).ok()?.parse::<i64>().ok()?),
+            None => (s, 0),
+        };
+        let (int, frac) = match mantissa.iter().position(|&c| c == b'.') {
+            Some(i) => (&mantissa[..i], &mantissa[i + 1..]),
+            None => (mantissa, &[][..]),
+        };
+        if int.is_empty() && frac.is_empty() || !int.iter().chain(frac).all(u8::is_ascii_digit) {
+            return None;
+        }
+        let all: Vec<u8> = int.iter().chain(frac).copied().collect();
+        let lead = all.iter().take_while(|&&c| c == b'0').count();
+        let mut digits = all[lead..].to_vec();
+        while digits.last() == Some(&b'0') {
+            digits.pop();
+        }
+        if digits.is_empty() {
+            return Some(Decimal { negative: false, digits, exp: 0 });
+        }
+        let exp = exp.checked_add(int.len() as i64 - lead as i64)?;
+        Some(Decimal { negative, digits, exp })
+    }
+
+    fn cmp_magnitude(&self, other: &Decimal) -> Ordering {
+        match (self.digits.is_empty(), other.digits.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            // Digits compare as text: equal exponents line them up.
+            _ => self.exp.cmp(&other.exp).then_with(|| self.digits.cmp(&other.digits)),
+        }
+    }
+}
+
+impl Ord for Decimal {
+    fn cmp(&self, other: &Decimal) -> Ordering {
+        match (self.negative, other.negative) {
+            (false, true) => Ordering::Greater,
+            (true, false) => Ordering::Less,
+            (false, false) => self.cmp_magnitude(other),
+            (true, true) => other.cmp_magnitude(self),
+        }
+    }
+}
+
+impl PartialOrd for Decimal {
+    fn partial_cmp(&self, other: &Decimal) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -170,6 +242,18 @@ mod tests {
         // Integers and decimals still mix by value.
         assert_eq!(compare(b"3", b"2.5"), Ordering::Greater);
         assert_eq!(compare(b"+7", b"7"), Ordering::Equal);
+        // A decimal between two integers that round to it.
+        let mut v: Vec<&[u8]> = vec![b"9007199254740993", b"9007199254740992.0", b"9007199254740992.5", b"9007199254740992"];
+        v.sort_by(|a, b| compare(a, b));
+        let equal_keep_their_order = [&b"9007199254740992.0"[..], b"9007199254740992"];
+        assert_eq!(v[..2], equal_keep_their_order);
+        assert_eq!(v[2..], [&b"9007199254740992.5"[..], b"9007199254740993"]);
+        // Exponents, zeros and signs.
+        assert_eq!(compare(b"1e16", b"10000000000000001"), Ordering::Less);
+        assert_eq!(compare(b"1.0e2", b"100"), Ordering::Equal);
+        assert_eq!(compare(b"-0", b"0.000"), Ordering::Equal);
+        assert_eq!(compare(b"-9007199254740993", b"-9007199254740992.5"), Ordering::Less);
+        assert_eq!(compare(b"0.30000000000000001", b"0.3"), Ordering::Greater);
     }
 
     #[test]

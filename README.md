@@ -236,7 +236,8 @@ lists every key.
   and 7-bit (strips the high bit, for old WordStar files). Cycle with `E`
 - Line numbers (`#`), tab width (`--tabs`), horizontal scroll
 - Follow mode (`T` or `-f`) like `tail -f`, which notices when the file is
-  rotated, truncated or rewritten and shows the new contents from the start
+  rotated, truncated or rewritten and shows the new contents from the start.
+  If the file goes missing it keeps waiting for it, like `tail -F`
 - Named pipes and process substitution (`lyst <(grep PASS calls.vcf)`) are read
   once, like standard input
 - Bookmarks (`m` + letter to set, `'` + letter to jump)

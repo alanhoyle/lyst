@@ -58,14 +58,23 @@ impl Search {
         if self.spans_lines {
             return self.backward_spanning(doc, before, doc.line_start(first));
         }
+        // Each line is searched in place, so the regex sees what comes before
+        // it (`\A`, `\b`) and its line terminator, `\r` included, as it
+        // does going forward. The pattern can't match a line break, so no
+        // match runs past the end of its line.
+        let data = doc.bytes();
         for i in (0..=first).rev() {
-            let (start, line) = doc.line(i);
-            let hit = self
-                .re
-                .find_iter(line)
-                .map(|m| (start + m.start(), start + m.end()))
-                .take_while(|&(s, _)| s < before)
-                .last();
+            let (start, end) = (doc.line_start(i), doc.line_end(i));
+            let (hay, stop) = (&data[..end], before.min(end));
+            let mut hit = None;
+            let mut at = start;
+            while let Some(m) = self.re.find_at(hay, at).filter(|m| m.start() < stop) {
+                hit = Some((m.start(), m.end()));
+                at = if m.is_empty() { m.end() + 1 } else { m.end() };
+                if at > end {
+                    break;
+                }
+            }
             if hit.is_some() {
                 return hit;
             }
@@ -169,6 +178,25 @@ mod tests {
         let doc = Document::from_bytes("t", text);
         let s = Search::new("a\\sb", true).unwrap();
         assert_eq!(s.backward(&doc, doc.len()), Some((0, 3)));
+    }
+
+    #[test]
+    fn backward_sees_crlf_and_the_start_of_the_text() {
+        let doc = Document::from_bytes("t", b"alpha\r\nbeta\r\n".to_vec());
+        let cr = Search::new("a\\r", true).unwrap();
+        assert_eq!(cr.backward(&doc, doc.len()), Some((10, 12)));
+        assert_eq!(cr.backward(&doc, 10), Some((4, 6)));
+        assert_eq!(cr.backward(&doc, 10), cr.forward(doc.bytes(), 0), "backward finds what forward finds");
+        let start = Search::new("\\Abeta", true).unwrap();
+        assert_eq!(start.forward(doc.bytes(), 0), None);
+        assert_eq!(start.backward(&doc, doc.len()), None, "beta isn't at the start of the text");
+        let start = Search::new("\\Aalpha", true).unwrap();
+        assert_eq!(start.backward(&doc, doc.len()), Some((0, 5)));
+        // A word boundary looks at the byte before the line too.
+        let doc = Document::from_bytes("t", b"xfoo\nfoo\n".to_vec());
+        let word = Search::new("\\bfoo", true).unwrap();
+        assert_eq!(word.backward(&doc, 5), None);
+        assert_eq!(word.backward(&doc, doc.len()), Some((5, 8)));
     }
 
     #[test]

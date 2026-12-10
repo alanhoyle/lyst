@@ -331,7 +331,12 @@ pub fn edit(path: &Path) -> io::Result<ExitStatus> {
 /// Heuristic for "not a text file": a NUL byte, or many control characters,
 /// in the first 8 KB on disk. (The viewer's own check looks at what a
 /// preprocessor produced, which may be text made from a binary file.)
+/// Anything but a regular file is an error: a named pipe has been read
+/// already, and opening it again would wait for a writer that may never come.
 pub fn looks_binary(path: &Path) -> io::Result<bool> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file (a pipe, socket or device)"));
+    }
     let mut buf = Vec::with_capacity(8192);
     std::fs::File::open(path)?.take(8192).read_to_end(&mut buf)?;
     Ok(binary_bytes(&buf))

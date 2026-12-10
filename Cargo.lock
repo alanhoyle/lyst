@@ -883,6 +883,7 @@ dependencies = [
  "nom-exif",
  "noodles",
  "regex",
+ "regex-syntax",
  "ruzstd",
  "syntect",
  "tar",

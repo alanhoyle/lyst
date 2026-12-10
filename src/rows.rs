@@ -88,6 +88,12 @@ pub fn compare(a: &[u8], b: &[u8]) -> Ordering {
         (false, true) => return Ordering::Less,
         _ => {}
     }
+    // Integers compare exactly: as f64, 9007199254740993 and
+    // 9007199254740992 are the same number.
+    let int = |s: &[u8]| std::str::from_utf8(s).ok()?.parse::<i128>().ok();
+    if let (Some(x), Some(y)) = (int(a), int(b)) {
+        return x.cmp(&y);
+    }
     let num = |s: &[u8]| std::str::from_utf8(s).ok()?.parse::<f64>().ok().filter(|n| !n.is_nan());
     match (num(a), num(b)) {
         (Some(x), Some(y)) => x.total_cmp(&y),
@@ -153,6 +159,17 @@ mod tests {
         v.sort_by(|a, b| compare(a, b));
         let v: Vec<_> = v.iter().map(|s| String::from_utf8_lossy(s).into_owned()).collect();
         assert_eq!(v, ["-3.5", "2", "007", "10", "Chr1", "chr2", "chr10", "chrX", "x", ""]);
+    }
+
+    #[test]
+    fn large_integers_sort_exactly() {
+        let big: &[u8] = b"9007199254740993";
+        let less: &[u8] = b"9007199254740992";
+        assert_eq!(compare(big, less), Ordering::Greater);
+        assert_eq!(compare(b"-9007199254740993", b"-9007199254740992"), Ordering::Less);
+        // Integers and decimals still mix by value.
+        assert_eq!(compare(b"3", b"2.5"), Ordering::Greater);
+        assert_eq!(compare(b"+7", b"7"), Ordering::Equal);
     }
 
     #[test]

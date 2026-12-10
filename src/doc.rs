@@ -43,6 +43,69 @@ pub struct Document {
     data: Data,
     /// Byte offset of the start of every line. Always contains at least `0`.
     line_starts: Vec<usize>,
+    /// What the file looked like when last read, to tell in follow mode
+    /// whether it grew, was rewritten or was replaced.
+    stamp: Option<Stamp>,
+}
+
+/// What `reload` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reload {
+    Unchanged,
+    /// Bytes were added at the end; everything before is as it was.
+    Appended,
+    /// The file was replaced, truncated or rewritten: positions in the old
+    /// contents mean nothing in the new.
+    Replaced,
+}
+
+/// A file's identity, size and modification time, plus copies of its first
+/// and last bytes. The copies matter: a mapped file shows any rewrite of
+/// itself, so the old contents can't be compared with the new.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    id: Option<(u64, u64)>,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    head: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+/// Bytes of each end of the file kept in a `Stamp`.
+const SAMPLE: usize = 256;
+
+impl Stamp {
+    fn new(meta: &std::fs::Metadata, data: &[u8]) -> Stamp {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let id = None;
+        Stamp {
+            id,
+            len: data.len() as u64,
+            modified: meta.modified().ok(),
+            head: data[..data.len().min(SAMPLE)].to_vec(),
+            tail: data[data.len().saturating_sub(SAMPLE)..].to_vec(),
+        }
+    }
+
+    /// Same file, same size, same time: nothing to read.
+    fn unchanged(&self, meta: &std::fs::Metadata) -> bool {
+        let id = Stamp::new(meta, &[]).id;
+        self.id == id && self.len == meta.len() && self.modified == meta.modified().ok()
+    }
+
+    /// True if `data` is the old contents with bytes added at the end.
+    fn appended_to(&self, meta: &std::fs::Metadata, data: &[u8]) -> bool {
+        let old = self.len as usize;
+        self.id == Stamp::new(meta, &[]).id
+            && data.len() > old
+            && data.starts_with(&self.head)
+            && data[..old].ends_with(&self.tail)
+    }
 }
 
 impl Document {
@@ -58,8 +121,10 @@ impl Document {
             path: Some(path.to_owned()),
             data,
             line_starts: vec![0],
+            stamp: None,
         };
         d.index_from(0);
+        d.stamp = std::fs::metadata(path).ok().map(|m| Stamp::new(&m, d.bytes()));
         Ok(d)
     }
 
@@ -74,6 +139,7 @@ impl Document {
             path: None,
             data: Data::Owned(bytes),
             line_starts: vec![0],
+            stamp: None,
         };
         d.index_from(0);
         d
@@ -118,7 +184,7 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, line_starts: vec![0] };
+        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, line_starts: vec![0], stamp: None };
         d.index_from(0);
         Ok(d)
     }
@@ -184,26 +250,29 @@ impl Document {
         memchr::memchr(0, &d[..d.len().min(8192)]).is_some()
     }
 
-    /// Re-reads the file if its size changed. Returns true if anything changed.
-    pub fn reload(&mut self) -> io::Result<bool> {
-        let Some(path) = self.path.clone() else {
-            return Ok(false);
+    /// Re-reads the file if it changed, and says how.
+    pub fn reload(&mut self) -> io::Result<Reload> {
+        let (Some(path), Some(stamp)) = (self.path.clone(), self.stamp.as_ref()) else {
+            return Ok(Reload::Unchanged);
         };
-        let new_len = std::fs::metadata(&path)?.len() as usize;
-        let old_len = self.len();
-        if new_len == old_len {
-            return Ok(false);
+        let meta = std::fs::metadata(&path)?;
+        if stamp.unchanged(&meta) {
+            return Ok(Reload::Unchanged);
         }
-        self.data = load(&path)?;
-        if self.len() > old_len {
-            // Appended: existing line starts are still valid; rescan from the last one.
+        let data = load(&path)?;
+        let appended = stamp.appended_to(&meta, slice(&data));
+        self.data = data;
+        self.stamp = Some(Stamp::new(&meta, self.bytes()));
+        if appended {
+            // Existing line starts are still valid; rescan from the last one.
             let last = *self.line_starts.last().unwrap();
             self.index_from(last);
+            Ok(Reload::Appended)
         } else {
             self.line_starts = vec![0];
             self.index_from(0);
+            Ok(Reload::Replaced)
         }
-        Ok(true)
     }
 
     fn index_from(&mut self, start: usize) {
@@ -315,30 +384,75 @@ mod tests {
         assert!(!Document::from_bytes("t", late).looks_binary());
     }
 
+    /// Writes `s` to `path` and moves its modification time on, so a rewrite
+    /// is noticed even within the file system's timestamp resolution.
+    fn write(path: &Path, s: &str, tick: u64) {
+        std::fs::write(path, s).unwrap();
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + tick);
+        File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
     #[test]
     fn reload_handles_append_truncate_and_no_change() {
         let path = std::env::temp_dir().join(format!("lyst-doc-reload-{}.txt", std::process::id()));
-        std::fs::write(&path, "a\nb").unwrap();
+        write(&path, "a\nb", 0);
         let mut d = Document::open(&path).unwrap();
         assert_eq!(d.line_count(), 2);
-        assert!(!d.reload().unwrap(), "same size means unchanged");
+        assert_eq!(d.reload().unwrap(), Reload::Unchanged);
 
         // Appending continues the unterminated last line.
-        std::fs::write(&path, "a\nbc\nd\n").unwrap();
-        assert!(d.reload().unwrap());
+        write(&path, "a\nbc\nd\n", 1);
+        assert_eq!(d.reload().unwrap(), Reload::Appended);
         assert_eq!(d.line_count(), 3);
         assert_eq!(d.line(1).1, b"bc");
         assert_eq!(d.line(2).1, b"d");
 
         // Shrinking rebuilds the index from scratch.
-        std::fs::write(&path, "z").unwrap();
-        assert!(d.reload().unwrap());
+        write(&path, "z", 2);
+        assert_eq!(d.reload().unwrap(), Reload::Replaced);
         assert_eq!(d.line_count(), 1);
         assert_eq!(d.line(0).1, b"z");
 
         // In-memory documents never reload.
-        assert!(!doc("x").reload().unwrap());
+        assert_eq!(doc("x").reload().unwrap(), Reload::Unchanged);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reload_notices_rewrites_that_keep_or_grow_the_size() {
+        let path = std::env::temp_dir().join(format!("lyst-doc-rewrite-{}.txt", std::process::id()));
+        write(&path, "one\ntwo\n", 0);
+        let mut d = Document::open(&path).unwrap();
+
+        // Same size, different bytes.
+        write(&path, "uno\ndos\n", 1);
+        assert_eq!(d.reload().unwrap(), Reload::Replaced);
+        assert_eq!((d.line(0).1, d.line(1).1), (&b"uno"[..], &b"dos"[..]));
+
+        // Longer, but not an append: the old line starts must not be reused.
+        write(&path, "a much longer first line\nb\nc\n", 2);
+        assert_eq!(d.reload().unwrap(), Reload::Replaced);
+        assert_eq!(d.line_count(), 3);
+        assert_eq!(d.line(0).1, b"a much longer first line");
+        assert_eq!(d.line(2).1, b"c");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reload_notices_a_rotated_file() {
+        let dir = std::env::temp_dir().join(format!("lyst-doc-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log");
+        write(&path, "old\n", 0);
+        let mut d = Document::open(&path).unwrap();
+        // Rotation: the file is renamed away and a new one takes its name,
+        // starting with the same bytes and the same timestamp.
+        std::fs::rename(&path, dir.join("log.1")).unwrap();
+        write(&path, "old\nnew\n", 0);
+        assert_eq!(d.reload().unwrap(), Reload::Replaced);
+        assert_eq!(d.line_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -235,7 +235,10 @@ lists every key.
 - Encodings: UTF-8, **CP437** (real DOS box-drawing and smiley glyphs), Latin-1,
   and 7-bit (strips the high bit, for old WordStar files). Cycle with `E`
 - Line numbers (`#`), tab width (`--tabs`), horizontal scroll
-- Follow mode (`T` or `-f`) like `tail -f`
+- Follow mode (`T` or `-f`) like `tail -f`, which notices when the file is
+  rotated, truncated or rewritten and shows the new contents from the start
+- Named pipes and process substitution (`lyst <(grep PASS calls.vcf)`) are read
+  once, like standard input
 - Bookmarks (`m` + letter to set, `'` + letter to jump)
 - Multiple files (`[` / `]`), each keeping its own position
 - Mouse: wheel scrolls (Shift+wheel or sideways swipe scrolls horizontally); in

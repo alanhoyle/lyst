@@ -8,6 +8,8 @@ pub type Match = (usize, usize);
 pub struct Search {
     pub pattern: String,
     re: Regex,
+    /// The pattern can match a line break, so a match can span lines.
+    spans_lines: bool,
 }
 
 impl Search {
@@ -18,13 +20,24 @@ impl Search {
             return Err("empty pattern".into());
         }
         let src = if regex { pattern.to_string() } else { regex::escape(pattern) };
+        let fold = !pattern.chars().any(char::is_uppercase);
         let re = RegexBuilder::new(&src)
-            .case_insensitive(!pattern.chars().any(char::is_uppercase))
+            .case_insensitive(fold)
             .multi_line(true)
             .crlf(true)
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Search { pattern: pattern.to_string(), re })
+        // Parsed as `regex::bytes` parses it. If that fails somehow, assume
+        // the worst: searching across lines is slower but never wrong.
+        let spans_lines = regex_syntax::ParserBuilder::new()
+            .case_insensitive(fold)
+            .multi_line(true)
+            .crlf(true)
+            .utf8(false)
+            .build()
+            .parse(&src)
+            .map_or(true, |h| matches_newline(&h));
+        Ok(Search { pattern: pattern.to_string(), re, spans_lines })
     }
 
     /// First match starting at or after `from`.
@@ -35,12 +48,16 @@ impl Search {
         self.re.find_at(data, from).map(|m| (m.start(), m.end()))
     }
 
-    /// Last match starting strictly before `before`, scanning line by line.
+    /// Last match starting strictly before `before`: the one forward search
+    /// would find, so a match may span lines as it does going forward.
     pub fn backward(&self, doc: &Document, before: usize) -> Option<Match> {
         if before == 0 {
             return None;
         }
         let first = doc.line_of_offset(before - 1);
+        if self.spans_lines {
+            return self.backward_spanning(doc, before, doc.line_start(first));
+        }
         for i in (0..=first).rev() {
             let (start, line) = doc.line(i);
             let hit = self
@@ -56,6 +73,30 @@ impl Search {
         None
     }
 
+    /// `backward` for patterns that can match a line break: searches the
+    /// whole text from ever earlier line starts, beginning at `from`,
+    /// doubling the distance each time.
+    fn backward_spanning(&self, doc: &Document, before: usize, mut from: usize) -> Option<Match> {
+        let data = doc.bytes();
+        let mut step = 64 * 1024;
+        loop {
+            let mut last = None;
+            let mut at = from;
+            while let Some(m) = self.re.find_at(data, at).filter(|m| m.start() < before) {
+                last = Some((m.start(), m.end()));
+                at = if m.is_empty() { m.end() + 1 } else { m.end() };
+                if at > data.len() {
+                    break;
+                }
+            }
+            if last.is_some() || from == 0 {
+                return last;
+            }
+            from = doc.line_start(doc.line_of_offset(from.saturating_sub(step)));
+            step = step.saturating_mul(2);
+        }
+    }
+
     pub fn is_match(&self, hay: &[u8]) -> bool {
         self.re.is_match(hay)
     }
@@ -68,6 +109,20 @@ impl Search {
             .take(4096)
             .map(|m| (m.start(), m.end()))
             .collect()
+    }
+}
+
+/// True if `h` can match a line feed somewhere.
+fn matches_newline(h: &regex_syntax::hir::Hir) -> bool {
+    use regex_syntax::hir::{Class, HirKind};
+    match h.kind() {
+        HirKind::Empty | HirKind::Look(_) => false,
+        HirKind::Literal(l) => l.0.contains(&b'\n'),
+        HirKind::Class(Class::Unicode(c)) => c.ranges().iter().any(|r| r.start() <= '\n' && '\n' <= r.end()),
+        HirKind::Class(Class::Bytes(c)) => c.ranges().iter().any(|r| r.start() <= b'\n' && b'\n' <= r.end()),
+        HirKind::Repetition(r) => matches_newline(&r.sub),
+        HirKind::Capture(c) => matches_newline(&c.sub),
+        HirKind::Concat(v) | HirKind::Alternation(v) => v.iter().any(matches_newline),
     }
 }
 
@@ -97,6 +152,36 @@ mod tests {
         assert_eq!(s.backward(&doc, doc.len()), Some((8, 11)));
         assert_eq!(s.backward(&doc, 8), Some((0, 3)));
         assert_eq!(s.backward(&doc, 0), None);
+    }
+
+    #[test]
+    fn backward_finds_matches_that_span_lines() {
+        let doc = Document::from_bytes("t", b"x\nalpha\nbeta\ny\n".to_vec());
+        let s = Search::new("alpha\\nbeta", true).unwrap();
+        let m = s.forward(doc.bytes(), 0);
+        assert_eq!(m, Some((2, 12)));
+        assert_eq!(s.backward(&doc, doc.len()), m, "backward finds what forward finds");
+        assert_eq!(s.backward(&doc, 3), m, "a match starting before the cursor counts");
+        assert_eq!(s.backward(&doc, 2), None);
+        // Across many lines, and with \s standing for the line break.
+        let mut text = b"a\nb\n".to_vec();
+        text.extend(b"filler\n".repeat(20_000));
+        let doc = Document::from_bytes("t", text);
+        let s = Search::new("a\\sb", true).unwrap();
+        assert_eq!(s.backward(&doc, doc.len()), Some((0, 3)));
+    }
+
+    #[test]
+    fn which_patterns_can_span_lines() {
+        let spans = |p: &str, regex| Search::new(p, regex).unwrap().spans_lines;
+        assert!(!spans("foo", false));
+        assert!(!spans("a.b", true), ". doesn't match a line break");
+        assert!(!spans("^b.*d$", true));
+        assert!(!spans("[A-Z]+", true));
+        assert!(spans("a\\nb", true));
+        assert!(spans("a\\sb", true));
+        assert!(spans("[^x]+", true));
+        assert!(spans("(?s)a.b", true));
     }
 
     #[test]

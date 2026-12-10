@@ -421,8 +421,8 @@ fn cat(sources: &[Source]) -> ExitCode {
                 if let Some(n) = &d.note {
                     eprintln!("lyst: {}: {n}", describe(s));
                 }
-                if out.write_all(d.bytes()).is_err() {
-                    return code;
+                if let Err(e) = out.write_all(d.bytes()) {
+                    return write_failed(e, code);
                 }
             }
             Err(e) => {
@@ -431,5 +431,20 @@ fn cat(sources: &[Source]) -> ExitCode {
             }
         }
     }
-    code
+    match out.flush() {
+        Ok(()) => code,
+        Err(e) => write_failed(e, code),
+    }
+}
+
+/// The exit status after standard output failed. A reader that stops early
+/// (`lyst file | head`) is normal and quiet, as with `cat`; anything else (a
+/// full disk, a file size limit) is an error, so output isn't silently cut
+/// short.
+fn write_failed(e: io::Error, code: ExitCode) -> ExitCode {
+    if e.kind() == io::ErrorKind::BrokenPipe {
+        return code;
+    }
+    eprintln!("lyst: write error: {e}");
+    ExitCode::FAILURE
 }

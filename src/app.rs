@@ -1,6 +1,6 @@
 //! Viewer state, key handling and rendering.
 
-use crate::doc::Document;
+use crate::doc::{Document, Reload};
 use crate::encoding::{self, AnsiStyle, Cell, CellKind, Encoding};
 use crate::highlight::{self, DocHighlighter, HlConfig, Span};
 use crate::themepick::{Pick, ThemePicker};
@@ -199,19 +199,14 @@ impl Source {
                 let mut v = Vec::new();
                 io::stdin().lock().read_to_end(&mut v)?;
                 let (v, filter) = crate::preprocess::stdin(v)?;
-                if filter.is_none() && crate::compress::detect(&v).is_some() {
-                    let shared: std::sync::Arc<[u8]> = v.into();
-                    let mut note = None;
-                    if let Some(d) =
-                        decompressed("<stdin>", &crate::archive::Origin::Bytes(shared.clone()), None, &mut note)?
-                    {
-                        return Ok(d);
-                    }
-                    let mut d = Document::from_shared("<stdin>", shared);
-                    d.note = note;
-                    return Ok(d);
-                }
-                Ok(Document::from_bytes("<stdin>", v).filtered(filter))
+                stream("<stdin>", v, filter)
+            }
+            // A named pipe or other stream (`lyst <(cmd)`) can be read only
+            // once: read it as standard input is read.
+            Source::Path(p) if std::fs::metadata(p).is_ok_and(|m| !m.is_file() && !m.is_dir()) => {
+                let mut v = Vec::new();
+                std::fs::File::open(p)?.read_to_end(&mut v)?;
+                stream(&p.display().to_string(), v, None)
             }
             Source::Path(p) => {
                 let mut note = None;
@@ -226,6 +221,22 @@ impl Source {
             }
         }
     }
+}
+
+/// A document of bytes read from a stream, decompressed if they're
+/// compressed and no preprocessor (`filter`) has been at them.
+fn stream(name: &str, v: Vec<u8>, filter: Option<String>) -> io::Result<Document> {
+    if filter.is_none() && crate::compress::detect(&v).is_some() {
+        let shared: std::sync::Arc<[u8]> = v.into();
+        let mut note = None;
+        if let Some(d) = decompressed(name, &crate::archive::Origin::Bytes(shared.clone()), None, &mut note)? {
+            return Ok(d);
+        }
+        let mut d = Document::from_shared(name, shared);
+        d.note = note;
+        return Ok(d);
+    }
+    Ok(Document::from_bytes(name, v).filtered(filter))
 }
 
 /// What lyst shows in place of the bytes at `origin` itself, if anything:
@@ -1395,8 +1406,18 @@ impl App {
             return false;
         }
         match self.doc.reload() {
-            Ok(false) => false,
-            Ok(true) => {
+            Ok(Reload::Unchanged) => false,
+            Ok(how) => {
+                if how == Reload::Replaced {
+                    // Lines and offsets from the old contents don't apply:
+                    // find the table's header again, keeping its settings.
+                    self.view.cur_match = None;
+                    if let Some(old) = self.view.table.take() {
+                        let mut t = Table::new(&self.doc, old.format, &|b, m| self.layout(b, m));
+                        (t.colors, t.pin, t.cursor) = (old.colors, old.pin, old.cursor);
+                        self.view.table = Some(t);
+                    }
+                }
                 self.invalidate_layout();
                 if let Some(h) = &mut self.view.hl {
                     h.reset();
@@ -1419,7 +1440,11 @@ impl App {
             self.error("No previous search (press F to find)");
             return;
         };
-        self.last_dir = dir;
+        // Only a new search sets the direction: N goes the other way
+        // without changing which way n goes.
+        if !again {
+            self.last_dir = dir;
+        }
         let (vis_start, vis_end) = self.visible_range();
         let data = self.doc.bytes();
         let origin = match self.view.cur_match {
@@ -2668,6 +2693,48 @@ mod tests {
         o.follow = true;
         let a = app(&numbered(1000), o);
         assert!(a.view.top_line > 900, "top_line = {}", a.view.top_line);
+    }
+
+    #[test]
+    fn follow_survives_a_replacement_with_a_shorter_header() {
+        let dir = std::env::temp_dir().join(format!("lyst-follow-vcf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("calls.vcf");
+        let meta: String = (0..30).map(|i| format!("##meta{i}=x\n")).collect();
+        std::fs::write(&path, format!("{meta}#CHROM\tPOS\nchr1\t1\n")).unwrap();
+        let src = Source::Path(path.clone());
+        let doc = src.load().unwrap();
+        let mut o = opts();
+        o.follow = true;
+        let mut a = App::new(vec![src], 0, doc, o);
+        a.resize(80, 25);
+        assert_eq!(a.view.table.as_ref().and_then(|t| t.header), Some(30));
+
+        // Replaced (as by rotation) with a valid file that has fewer metadata lines.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "##fileformat=VCFv4.2\n#CHROM\tPOS\nchr2\t2\nchr3\t3\n").unwrap();
+        assert!(a.tick());
+        assert_eq!(a.view.table.as_ref().and_then(|t| t.header), Some(1));
+        a.draw(&mut Vec::new()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_shift_n_keeps_going_the_opposite_way() {
+        let mut a = app(&numbered(100), opts());
+        let press = |a: &mut App, c| {
+            a.draw(&mut Vec::new()).unwrap();
+            a.on_key(key(c));
+            a.view.cur_match.unwrap()
+        };
+        a.set_search("line 5");
+        let first = a.view.cur_match.unwrap();
+        press(&mut a, 'n');
+        let third = press(&mut a, 'n');
+        let back = press(&mut a, 'N');
+        assert!(back.0 < third.0, "N goes back");
+        assert_eq!(press(&mut a, 'N'), first, "a second N goes further back, not forward again");
+        assert!(a.last_dir == Dir::Forward, "N doesn't change which way n goes");
     }
 
     fn key(c: char) -> KeyEvent {

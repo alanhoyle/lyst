@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "lyst"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "bzip2",
  "calamine",

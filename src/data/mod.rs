@@ -57,15 +57,6 @@ pub enum Kind {
     Media(media::Media),
 }
 
-/// How a compressed R file is compressed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Packing {
-    None,
-    Gzip,
-    Bzip2,
-    Xz,
-}
-
 /// The parts of a data file listed, when they're kept in memory.
 #[derive(Debug, Default)]
 pub enum Parts {
@@ -114,8 +105,8 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         return zip_kind(origin);
     }
-    if let Some(k) = rdata::packing(&head).and_then(|p| rdata::is_r(origin, p).then_some(Kind::R)) {
-        return Some(k);
+    if rdata::is_r(origin, &head) {
+        return Some(Kind::R);
     }
     media::detect(&head).map(Kind::Media)
 }
@@ -128,7 +119,7 @@ pub fn might_be(head: &[u8]) -> bool {
         || head.starts_with(b"BCF\x02")
         || head.starts_with(&[0xd0, 0xcf, 0x11, 0xe0])
         || head.starts_with(b"PK")
-        || rdata::packing(head).is_some()
+        || rdata::might_be(head)
         || media::detect(head).is_some()
 }
 

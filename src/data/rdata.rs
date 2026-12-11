@@ -7,9 +7,10 @@
 //! a workspace, is a listing of its elements. Functions, environments and
 //! the like are read past, and shown only as what they are.
 
-use super::{Builder, Kind, Listing, Packing, Parts};
-use crate::archive::{Cancelable, Contents, Origin};
-use std::io::{self, Write};
+use super::{Builder, Kind, Listing, Parts};
+use crate::compress::{self, Stop};
+use crate::archive::{Contents, Origin};
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -53,19 +54,10 @@ fn is_na_real(x: f64) -> bool {
 
 // -------------------------------------------------------------- reading
 
-/// How the file at `head` is compressed, if it might be an R file.
-pub(crate) fn packing(head: &[u8]) -> Option<Packing> {
-    if head.starts_with(&[0x1f, 0x8b]) {
-        Some(Packing::Gzip)
-    } else if head.starts_with(b"BZh") {
-        Some(Packing::Bzip2)
-    } else if head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0]) {
-        Some(Packing::Xz)
-    } else if is_r_stream(head) {
-        Some(Packing::None)
-    } else {
-        None
-    }
+/// Whether a file starting with `head` might be an R file: compressed, or
+/// R's own format.
+pub(crate) fn might_be(head: &[u8]) -> bool {
+    compress::detect(head).is_some() || is_r_stream(head)
 }
 
 /// R's XDR format, alone (.rds) or after a workspace's magic (.RData).
@@ -74,74 +66,38 @@ fn is_r_stream(b: &[u8]) -> bool {
     b.starts_with(b"X\n\0\0\0\x02") || b.starts_with(b"X\n\0\0\0\x03")
 }
 
-/// Whether the (possibly compressed) file is an R file.
-pub(crate) fn is_r(origin: &Origin, packing: Packing) -> bool {
+/// Whether the (possibly compressed) file starting with `head` is an R file.
+pub(crate) fn is_r(origin: &Origin, head: &[u8]) -> bool {
     let never = AtomicBool::new(false);
-    match decompress(origin, packing, 16, &never) {
-        Ok(head) => is_r_stream(&head),
-        Err(_) => false,
-    }
+    might_be(head) && decompress(origin, head, 16, &never).is_ok_and(|b| is_r_stream(&b))
 }
 
-/// Decompresses up to `limit` bytes of the file; more is an error, unless
-/// `limit` is small, when it's just where reading stops.
-fn decompress(origin: &Origin, packing: Packing, limit: usize, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
-    let r = Cancelable { inner: origin.reader()?, cancel };
+/// Decompresses up to `limit` bytes of the file starting with `head`; more
+/// is an error, unless `limit` is small, when it's just where reading stops.
+fn decompress(origin: &Origin, head: &[u8], limit: usize, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+    let codec = compress::detect(head);
     let probe = limit < 1024;
-    let mut out = Limited { buf: Vec::new(), limit, probe };
-    let result = match packing {
-        Packing::None => io::copy(&mut io::BufReader::new(r), &mut out).map(drop),
-        Packing::Gzip => io::copy(&mut flate2::read::MultiGzDecoder::new(r), &mut out).map(drop),
-        Packing::Bzip2 => io::copy(&mut bzip2::read::MultiBzDecoder::new(r), &mut out).map(drop),
-        Packing::Xz => lzma_rs::xz_decompress(&mut io::BufReader::new(r), &mut out).map_err(|e| match e {
-            lzma_rs::error::Error::IoError(e) => e,
-            e => super::invalid(format!("xz: {e:?}")),
-        }),
-    };
-    if cancel.load(Relaxed) {
-        return Err(super::canceled());
-    }
-    match result {
-        Err(_) if probe => Ok(out.buf),
-        Err(e) => Err(e),
-        Ok(()) => Ok(out.buf),
-    }
-}
-
-/// Collects output up to a limit.
-struct Limited {
-    buf: Vec<u8>,
-    limit: usize,
-    probe: bool,
-}
-
-impl Write for Limited {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        let room = self.limit - self.buf.len();
-        if room == 0 {
-            return Err(if self.probe {
-                io::Error::other("enough")
-            } else {
-                io::Error::other(format!(
-                    "too large to show (over {} uncompressed)",
-                    crate::browser::human_size(self.limit as u64)
-                ))
-            });
-        }
-        let n = b.len().min(room);
-        self.buf.extend_from_slice(&b[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+    let (bytes, stop, result) = compress::decode(origin, codec, limit, cancel)?;
+    match (stop, result) {
+        (Some(Stop::Canceled), _) => Err(super::canceled()),
+        (Some(Stop::Full), _) if !probe => Err(io::Error::other(format!(
+            "too large to show (over {} uncompressed)",
+            crate::browser::human_size(limit as u64)
+        ))),
+        (None, Err(e)) if !probe => match codec {
+            Some(c) => Err(super::invalid(format!("{} data can't be decompressed: {e}", c.label()))),
+            None => Err(e),
+        },
+        _ => Ok(bytes),
     }
 }
 
 pub fn load(origin: &Origin, cancel: &AtomicBool) -> io::Result<Contents> {
     let head = super::read_up_to(&mut origin.reader()?, 16);
-    let packing = packing(&head).ok_or_else(|| super::invalid("not an R file"))?;
-    let bytes = decompress(origin, packing, crate::archive::MAX_IN_MEMORY as usize, cancel)?;
+    if !might_be(&head) {
+        return Err(super::invalid("not an R file"));
+    }
+    let bytes = decompress(origin, &head, crate::archive::MAX_IN_MEMORY as usize, cancel)?;
     let (workspace, stream) = match bytes.strip_prefix(b"RDX2\n").or_else(|| bytes.strip_prefix(b"RDX3\n")) {
         Some(rest) => (true, rest),
         None => (false, &bytes[..]),
@@ -978,6 +934,7 @@ pub(crate) mod tests {
     //! Serialized objects are written here the way R writes them, so the
     //! tests don't need R; samples/ has files R itself wrote.
     use super::*;
+    use std::io::Write;
 
     pub struct W(pub Vec<u8>);
 
@@ -1173,6 +1130,25 @@ pub(crate) mod tests {
             assert_eq!(objs[1].attrs[0].0, "a", "the reference names the attribute");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_probe_stops_quietly_but_too_much_is_an_error() {
+        let mut big = b"X\n\0\0\0\x03".to_vec();
+        big.resize(4096, 0);
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(&big).unwrap();
+        let path = std::env::temp_dir().join(format!("lyst-rdata-big-{}.rds", std::process::id()));
+        std::fs::write(&path, e.finish().unwrap()).unwrap();
+        let o = Origin::file(&path).unwrap();
+        let head = super::super::read_up_to(&mut o.reader().unwrap(), 16);
+        let never = AtomicBool::new(false);
+        assert!(is_r(&o, &head));
+        assert_eq!(decompress(&o, &head, 16, &never).unwrap(), big[..16]);
+        let err = decompress(&o, &head, 2048, &never).unwrap_err();
+        assert!(err.to_string().contains("too large to show"), "{err}");
+        assert_eq!(decompress(&o, &head, 8192, &never).unwrap(), big);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

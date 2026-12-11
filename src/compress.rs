@@ -73,43 +73,52 @@ pub struct Unpacked {
 /// Decompresses up to `limit` bytes of the file at `origin`. Fails if
 /// canceled, or if nothing at all could be decompressed.
 pub fn unpack(origin: &Origin, codec: Codec, limit: usize, cancel: &AtomicBool) -> io::Result<Unpacked> {
-    let mut sink = Sink { buf: Vec::new(), limit, cancel, stop: None };
-    let mut r = BufReader::with_capacity(256 << 10, origin.reader()?);
-    let result = match codec {
-        Codec::Gzip | Codec::Bgzf => io::copy(&mut flate2::read::MultiGzDecoder::new(r), &mut sink).map(drop),
-        Codec::Bzip2 => io::copy(&mut bzip2::read::MultiBzDecoder::new(r), &mut sink).map(drop),
-        Codec::Xz => lzma_rs::xz_decompress(&mut r, &mut sink).map_err(|e| match e {
-            lzma_rs::error::Error::IoError(e) => e,
-            e => invalid(format!("{e:?}")),
-        }),
-        Codec::Zstd => zstd(&mut r, &mut sink),
-    };
-    match (sink.stop, result) {
-        (Some(Stop::Canceled), _) => Err(io::Error::new(io::ErrorKind::Interrupted, "Canceled")),
+    let (mut bytes, stop, result) = decode(origin, Some(codec), limit, cancel)?;
+    match (stop, result) {
+        (Some(Stop::Canceled), _) => Err(crate::archive::canceled()),
         (Some(Stop::Full), _) => {
             // Keep whole lines.
-            if let Some(end) = memchr::memrchr(b'\n', &sink.buf) {
-                sink.buf.truncate(end + 1);
+            if let Some(end) = memchr::memrchr(b'\n', &bytes) {
+                bytes.truncate(end + 1);
             }
             let note = format!(
                 "Showing the first {} of the decompressed file; the rest is too large to hold in memory",
-                size(sink.buf.len() as u64)
+                size(bytes.len() as u64)
             );
-            Ok(Unpacked { bytes: sink.buf, note: Some(note) })
+            Ok(Unpacked { bytes, note: Some(note) })
         }
-        (None, Ok(())) => Ok(Unpacked { bytes: sink.buf, note: None }),
-        (None, Err(e)) if sink.buf.is_empty() => {
-            Err(invalid(format!("{} data can't be decompressed: {e}", codec.label())))
-        }
+        (None, Ok(())) => Ok(Unpacked { bytes, note: None }),
+        (None, Err(e)) if bytes.is_empty() => Err(invalid(format!("{} data can't be decompressed: {e}", codec.label()))),
         (None, Err(e)) => {
-            let note = format!(
-                "The {} data is damaged or cut short after {}: {e}",
-                codec.label(),
-                size(sink.buf.len() as u64)
-            );
-            Ok(Unpacked { bytes: sink.buf, note: Some(note) })
+            let note =
+                format!("The {} data is damaged or cut short after {}: {e}", codec.label(), size(bytes.len() as u64));
+            Ok(Unpacked { bytes, note: Some(note) })
         }
     }
+}
+
+/// Decompresses up to `limit` bytes of the file at `origin` (`None`: copies
+/// it as it is). Returns them, why decoding stopped early, if it did, and
+/// the decoder's own result. Only opening the file is an error here.
+pub(crate) fn decode(
+    origin: &Origin,
+    codec: Option<Codec>,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> io::Result<(Vec<u8>, Option<Stop>, io::Result<()>)> {
+    let mut sink = Sink { buf: Vec::new(), limit, cancel, stop: None };
+    let mut r = BufReader::with_capacity(256 << 10, origin.reader()?);
+    let result = match codec {
+        None => io::copy(&mut r, &mut sink).map(drop),
+        Some(Codec::Gzip | Codec::Bgzf) => io::copy(&mut flate2::read::MultiGzDecoder::new(r), &mut sink).map(drop),
+        Some(Codec::Bzip2) => io::copy(&mut bzip2::read::MultiBzDecoder::new(r), &mut sink).map(drop),
+        Some(Codec::Xz) => lzma_rs::xz_decompress(&mut r, &mut sink).map_err(|e| match e {
+            lzma_rs::error::Error::IoError(e) => e,
+            e => invalid(format!("{e:?}")),
+        }),
+        Some(Codec::Zstd) => zstd(&mut r, &mut sink),
+    };
+    Ok((sink.buf, sink.stop, result))
 }
 
 /// Every zstd frame in turn, passing over skippable ones.
@@ -136,8 +145,9 @@ pub fn size(n: u64) -> String {
     if h.ends_with(|c: char| c.is_ascii_digit()) { format!("{h} bytes") } else { h }
 }
 
+/// Why `decode` stopped before the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
     Full,
     Canceled,
 }

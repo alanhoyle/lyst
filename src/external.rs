@@ -328,18 +328,59 @@ pub fn edit(path: &Path) -> io::Result<ExitStatus> {
     edit_command(&editor(), path).status()
 }
 
-/// Heuristic for "not a text file": a NUL byte, or many control characters,
-/// in the first 8 KB on disk. (The viewer's own check looks at what a
-/// preprocessor produced, which may be text made from a binary file.)
-/// Anything but a regular file is an error: a named pipe has been read
-/// already, and opening it again would wait for a writer that may never come.
-pub fn looks_binary(path: &Path) -> io::Result<bool> {
+/// After the editor exits: the error to show, if it couldn't run or failed.
+pub fn editor_error(result: &io::Result<ExitStatus>) -> Option<String> {
+    let editor = editor();
+    match result {
+        Err(e) => Some(format!("Can't run editor \"{editor}\": {e} (set $VISUAL or $EDITOR)")),
+        Ok(s) if !s.success() => Some(format!("Editor \"{editor}\" exited with {s}")),
+        Ok(_) => None,
+    }
+}
+
+/// Whether to run the editor on `path` (shown as `label`): `Ok` to go
+/// ahead, or the error to show. When the file doesn't look like text, the
+/// error is a warning (`true`) that asks for `key` again; a second press,
+/// with `warned` naming this path, goes ahead.
+pub fn edit_check(path: &Path, label: &str, warned: Option<&Path>, key: char) -> Result<(), (String, bool)> {
+    match looks_binary(path) {
+        Err(e) => Err((format!("Can't edit {label}: {e}"), false)),
+        Ok(true) if warned != Some(path) => {
+            Err((format!("{label} doesn't look like a text file; press {key} again to edit it anyway"), true))
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Opens `path` (shown as `label`) in its default application, or in the
+/// web browser if `web`. Returns the message to show and whether it's an
+/// error.
+pub fn open_message(path: &Path, label: &str, web: bool) -> (String, bool) {
+    match (web, if web { open_in_browser(path) } else { open(path) }) {
+        (false, Ok(())) => (format!("Opening {label} in its default application"), false),
+        (false, Err(e)) => (format!("Can't open {label}: {e}"), true),
+        (true, Ok(())) => (format!("Opening {label} in the web browser"), false),
+        (true, Err(e)) => (format!("Can't open {label} in a web browser: {e}"), true),
+    }
+}
+
+/// The first `n` bytes of a regular file. Anything else is an error: a
+/// named pipe has been read already, and opening it again would wait for a
+/// writer that may never come.
+pub fn file_head(path: &Path, n: usize) -> io::Result<Vec<u8>> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file (a pipe, socket or device)"));
     }
-    let mut buf = Vec::with_capacity(8192);
-    std::fs::File::open(path)?.take(8192).read_to_end(&mut buf)?;
-    Ok(binary_bytes(&buf))
+    let mut buf = Vec::with_capacity(n);
+    std::fs::File::open(path)?.take(n as u64).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// Heuristic for "not a text file": a NUL byte, or many control characters,
+/// in the first 8 KB on disk. (The viewer's own check looks at what a
+/// preprocessor produced, which may be text made from a binary file.)
+pub fn looks_binary(path: &Path) -> io::Result<bool> {
+    Ok(binary_bytes(&file_head(path, 8192)?))
 }
 
 fn binary_bytes(b: &[u8]) -> bool {

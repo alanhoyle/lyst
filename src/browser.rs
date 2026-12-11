@@ -95,6 +95,22 @@ struct Entry {
 }
 
 impl Entry {
+    /// An entry with its size, date, permissions and owner from `meta`, if
+    /// it could be examined.
+    fn new(name: String, path: PathBuf, is_dir: bool, is_link: bool, meta: Option<&fs::Metadata>, color: Option<Style>) -> Self {
+        Entry {
+            name,
+            path,
+            is_dir,
+            is_link,
+            size: meta.map(fs::Metadata::len),
+            modified: meta.and_then(|m| m.modified().ok()),
+            mode: meta.and_then(unix_mode),
+            owner: meta.and_then(unix_owner),
+            color,
+        }
+    }
+
     /// Name as shown in the listing.
     fn label(&self) -> String {
         if self.is_dir && self.name != ".." {
@@ -281,31 +297,13 @@ impl Browser {
                         Some((n, _)) => *n += 1,
                         None => unexamined = Some((1, err)),
                     }
-                    entries.push(Entry {
-                        name,
-                        path,
-                        is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
-                        is_link,
-                        size: None,
-                        modified: None,
-                        mode: None,
-                        owner: None,
-                        color: None,
-                    });
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    entries.push(Entry::new(name, path, is_dir, is_link, None, None));
                     continue;
                 }
             };
-            entries.push(Entry {
-                name,
-                path,
-                is_dir: meta.is_dir(),
-                is_link,
-                size: Some(meta.len()),
-                modified: meta.modified().ok(),
-                mode: unix_mode(&meta),
-                owner: unix_owner(&meta),
-                color: self.colors.as_ref().and_then(|c| c.entry(&e, self.theme.text)),
-            });
+            let color = self.colors.as_ref().and_then(|c| c.entry(&e, self.theme.text));
+            entries.push(Entry::new(name, path, meta.is_dir(), is_link, Some(&meta), color));
         }
         let sort = self.sort;
         entries.sort_by(|a, b| {
@@ -323,20 +321,10 @@ impl Browser {
             })
         });
         if let Some(parent) = self.dir.parent() {
-            entries.insert(
-                0,
-                Entry {
-                    name: "..".into(),
-                    path: parent.to_path_buf(),
-                    is_dir: true,
-                    is_link: false,
-                    size: None,
-                    modified: None,
-                    mode: fs::metadata(parent).ok().and_then(|m| unix_mode(&m)),
-                    owner: fs::metadata(parent).ok().and_then(|m| unix_owner(&m)),
-                    color: self.colors.as_ref().and_then(|c| c.dir(self.theme.text)),
-                },
-            );
+            let meta = fs::metadata(parent).ok();
+            let color = self.colors.as_ref().and_then(|c| c.dir(self.theme.text));
+            let up = Entry::new("..".into(), parent.to_path_buf(), true, false, meta.as_ref(), color);
+            entries.insert(0, Entry { size: None, modified: None, ..up });
         }
         self.entries = entries;
         self.sel = self.sel.min(self.entries.len().saturating_sub(1));
@@ -516,17 +504,9 @@ impl Browser {
                 let name = rel.trim_end_matches('/').to_string();
                 let path = root.join(&name);
                 let meta = fs::symlink_metadata(&path).ok();
-                Entry {
-                    is_dir: rel.ends_with('/'),
-                    is_link: meta.as_ref().is_some_and(|m| m.file_type().is_symlink()),
-                    size: meta.as_ref().map(|m| m.len()),
-                    mode: meta.as_ref().and_then(unix_mode),
-                    owner: meta.as_ref().and_then(unix_owner),
-                    modified: meta.and_then(|m| m.modified().ok()),
-                    color: colors.as_ref().and_then(|c| c.path(&path, base)),
-                    name,
-                    path,
-                }
+                let is_link = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+                let color = colors.as_ref().and_then(|c| c.path(&path, base));
+                Entry::new(name, path, rel.ends_with('/'), is_link, meta.as_ref(), color)
             })
             .collect();
         self.sel = selected.and_then(|p| self.entries.iter().position(|e| e.path == p)).unwrap_or(0);
@@ -576,15 +556,7 @@ impl Browser {
 
     fn help_key(&mut self, k: KeyEvent) {
         let Some(scroll) = self.help else { return };
-        let max = HELP.lines().count().saturating_sub(self.rows());
-        let page = self.rows().saturating_sub(1).max(1);
-        self.help = match k.code {
-            KeyCode::Up | KeyCode::Char('k') => Some(scroll.saturating_sub(1)),
-            KeyCode::Down | KeyCode::Char('j') => Some((scroll + 1).min(max)),
-            KeyCode::PageUp | KeyCode::Char('b') => Some(scroll.saturating_sub(page)),
-            KeyCode::PageDown | KeyCode::Char(' ') => Some((scroll + page).min(max)),
-            _ => None,
-        };
+        self.help = crate::app::page_scroll(k.code, scroll, HELP.lines().count(), self.rows());
     }
 
     fn parent(&mut self) {
@@ -740,14 +712,15 @@ impl Browser {
         if e.is_dir {
             return self.error(format!("{} is a directory; pick a file to edit", e.label()));
         }
-        let (path, label) = (e.path.clone(), e.label());
-        match crate::external::looks_binary(&path) {
-            Err(err) => self.error(format!("Can't edit {label}: {err}")),
-            Ok(true) if warned.as_ref() != Some(&path) => {
-                self.error(format!("{label} doesn't look like a text file; press E again to edit it anyway"));
-                self.edit_warned = Some(path);
+        let path = e.path.clone();
+        match crate::external::edit_check(&path, &e.label(), warned.as_deref(), 'E') {
+            Ok(()) => self.want_edit = Some(path),
+            Err((m, warning)) => {
+                self.error(m);
+                if warning {
+                    self.edit_warned = Some(path);
+                }
             }
-            Ok(_) => self.want_edit = Some(path),
         }
     }
 
@@ -755,11 +728,8 @@ impl Browser {
     pub fn edited(&mut self, path: &Path, result: io::Result<std::process::ExitStatus>) {
         self.refresh();
         self.select_path(path);
-        let editor = crate::external::editor();
-        match result {
-            Err(e) => self.error(format!("Can't run editor \"{editor}\": {e} (set $VISUAL or $EDITOR)")),
-            Ok(s) if !s.success() => self.error(format!("Editor \"{editor}\" exited with {s}")),
-            Ok(_) => {}
+        if let Some(m) = crate::external::editor_error(&result) {
+            self.error(m);
         }
     }
 
@@ -869,21 +839,13 @@ impl Browser {
     /// Opens the selected file or directory in the default web browser.
     fn open_web(&mut self) {
         let Some(e) = self.entries.get(self.sel) else { return };
-        let (path, label) = (e.path.clone(), e.label());
-        match crate::external::open_in_browser(&path) {
-            Ok(()) => self.flash(format!("Opening {label} in the web browser")),
-            Err(err) => self.error(format!("Can't open {label} in a web browser: {err}")),
-        }
+        self.message = Some(crate::external::open_message(&e.path, &e.label(), true));
     }
 
     /// Opens the selected file or directory in the OS's default application.
     fn open_external(&mut self) {
         let Some(e) = self.entries.get(self.sel) else { return };
-        let (path, label) = (e.path.clone(), e.label());
-        match crate::external::open(&path) {
-            Ok(()) => self.flash(format!("Opening {label} in its default application")),
-            Err(err) => self.error(format!("Can't open {label}: {err}")),
-        }
+        self.message = Some(crate::external::open_message(&e.path, &e.label(), false));
     }
 
     /// Handles a mouse event; `None` means it was ignored.
@@ -963,7 +925,7 @@ impl Browser {
         let dirs = self.entries.iter().filter(|e| e.is_dir && e.name != "..").count();
         let files = self.entries.iter().filter(|e| !e.is_dir).count();
         let bytes: u64 = self.entries.iter().filter(|e| !e.is_dir).filter_map(|e| e.size).sum();
-        let total = if bytes < 100_000 { format!("{bytes} bytes") } else { human_size(bytes) };
+        let total = crate::compress::size(bytes);
         let tagged = if self.tags.is_empty() { String::new() } else { format!("{} tagged  ", self.tags.len()) };
         let right = match &self.find {
             Some(f) => {
@@ -990,14 +952,8 @@ impl Browser {
         p.finish(out, 0, self.theme.status)?;
 
         if let Some(scroll) = self.help {
-            for (y, i) in (scroll..scroll + self.rows()).enumerate() {
-                let mut p = Painter::new(self.width);
-                if let Some(l) = HELP.lines().nth(i) {
-                    let heading = l.chars().next().is_some_and(|c| c.is_ascii_uppercase());
-                    p.text(if heading { Style { bold: true, ..self.theme.text } } else { self.theme.text }, l);
-                }
-                p.finish(out, y + 1, self.theme.text)?;
-            }
+            let lines: Vec<&str> = HELP.lines().collect();
+            crate::app::draw_page(out, &self.theme, self.width, &lines, scroll, self.rows())?;
         } else if self.wide {
             self.draw_grid(out, colw, cols)?;
         } else {
@@ -1123,38 +1079,21 @@ impl Browser {
             return p.finish(out, y, self.theme.text);
         }
         if let Some(f) = &self.find {
-            let label = " Find: ";
-            let room = self.width.saturating_sub(label.width() + 1);
-            let shown = truncate_left(&f.input, room);
-            p.text(Style { bold: true, ..self.theme.text }, label);
-            p.text(self.theme.text, &shown);
             let hint = match &self.message {
                 Some((m, _)) => format!("   {m}"),
                 None if f.input.is_empty() => "   words to look for in paths  ↑/↓ pick  Enter opens  Esc returns".into(),
                 None if f.total == 0 && !f.walking => "   (no matches)".into(),
                 None => String::new(),
             };
-            p.text(self.theme.hint, &hint);
-            let cx = (label.width() + shown.width()).min(self.width.saturating_sub(1));
-            p.finish(out, y, self.theme.text)?;
-            return queue!(out, cursor::MoveTo(cx as u16, y as u16), cursor::Show);
+            return p.prompt(out, y, &self.theme, " Find: ", &f.input, &hint);
         }
         if let Some(g) = &self.goto {
-            let label = " Go to directory: ";
             let hint = match (g.input.is_empty(), g.showing_recent) {
                 (true, true) => "   ↑/↓ recent directories  Tab completes  Esc cancels",
                 (true, false) => "   Tab completes  ~ home  Esc cancels",
                 _ => "",
             };
-            // Keep the end of a long path in view.
-            let room = self.width.saturating_sub(label.width() + 1);
-            let shown = truncate_left(&g.input, room);
-            p.text(Style { bold: true, ..self.theme.text }, label);
-            p.text(self.theme.text, &shown);
-            p.text(self.theme.hint, hint);
-            let cx = (label.width() + shown.width()).min(self.width.saturating_sub(1));
-            p.finish(out, y, self.theme.text)?;
-            return queue!(out, cursor::MoveTo(cx as u16, y as u16), cursor::Show);
+            return p.prompt(out, y, &self.theme, " Go to directory: ", &g.input, hint);
         }
         match &self.message {
             Some((m, err)) => p.text(if *err { self.theme.error } else { self.theme.text }, m),
@@ -1268,7 +1207,8 @@ fn truncate_right(s: &str, w: usize) -> String {
     out
 }
 
-fn truncate_left(s: &str, w: usize) -> String {
+/// The end of `s` that fits in `w` columns, after "…" if cut.
+pub(crate) fn truncate_left(s: &str, w: usize) -> String {
     if s.width() <= w {
         return s.to_string();
     }

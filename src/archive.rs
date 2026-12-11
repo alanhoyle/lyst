@@ -141,7 +141,7 @@ impl Seek for Window {
 /// Recognizes an archive from its first bytes, whatever its name.
 pub fn detect(origin: &Origin) -> Option<Kind> {
     let mut r = origin.reader().ok()?;
-    let head = read_up_to(&mut r, 512);
+    let head = crate::data::read_up_to(&mut r, 512);
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         Some(Kind::Zip)
     } else if is_tar(&head) {
@@ -149,7 +149,7 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
     } else if head.starts_with(&[0x1f, 0x8b]) {
         // Only a tar inside counts; other .gz files go to the preprocessor.
         r.seek(SeekFrom::Start(0)).ok()?;
-        let inner = read_up_to(&mut flate2::read::MultiGzDecoder::new(r), 512);
+        let inner = crate::data::read_up_to(&mut flate2::read::MultiGzDecoder::new(r), 512);
         is_tar(&inner).then_some(Kind::TarGz)
     } else {
         None
@@ -159,12 +159,6 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
 /// POSIX and GNU tar headers say "ustar" at offset 257.
 fn is_tar(head: &[u8]) -> bool {
     head.get(257..262) == Some(b"ustar")
-}
-
-fn read_up_to(r: &mut impl Read, n: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(n);
-    let _ = r.take(n as u64).read_to_end(&mut v);
-    v
 }
 
 /// One file, directory or link in an archive.
@@ -398,13 +392,12 @@ impl Listing {
 
     /// The listing text, and the line its first entry is on.
     fn render(&self, kind: Kind, archive_len: u64) -> (Vec<u8>, usize) {
-        let size = |n: u64| if n < 100_000 { format!("{n} bytes") } else { crate::browser::human_size(n) };
-        let plural = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        use crate::{compress::size, data::plural};
         let mut summary = format!(
             "# {} archive: {}, {}, {} of contents",
             kind.label(),
-            plural(self.files, "file", "files"),
-            plural(self.dirs, "directory", "directories"),
+            plural(self.files as usize, "file", "files"),
+            plural(self.dirs as usize, "directory", "directories"),
             size(self.bytes)
         );
         match (kind, self.packed) {
@@ -586,7 +579,7 @@ mod tests {
             Contents::Range { path, start, len } => {
                 let mut f = File::open(path).unwrap();
                 f.seek(SeekFrom::Start(start)).unwrap();
-                Ok(read_up_to(&mut f, len as usize))
+                Ok(crate::data::read_up_to(&mut f, len as usize))
             }
         }
     }

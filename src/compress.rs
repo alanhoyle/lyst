@@ -7,6 +7,7 @@
 //! Damaged or cut-short data shows as much as could be decompressed.
 
 use crate::archive::Origin;
+use crate::data::invalid;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -133,10 +134,6 @@ fn zstd(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<()> {
 pub fn size(n: u64) -> String {
     let h = crate::browser::human_size(n);
     if h.ends_with(|c: char| c.is_ascii_digit()) { format!("{h} bytes") } else { h }
-}
-
-fn invalid(m: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, m)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

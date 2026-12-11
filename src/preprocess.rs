@@ -45,10 +45,6 @@ fn feedback() -> Feedback {
     }
 }
 
-fn canceled_error() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "Canceled")
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     /// Output names a replacement file.
@@ -213,7 +209,7 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
             kill_tree(&mut child);
             let _ = reader.join();
             progress.clear();
-            return Err(canceled_error());
+            return Err(crate::archive::canceled());
         }
     };
     let stdout = reader.join().unwrap_or_default();
@@ -256,7 +252,7 @@ pub fn with_progress<T: Send + 'static>(
                 std::thread::sleep(Duration::from_millis(5));
             }
             progress.clear();
-            return Err(canceled_error());
+            return Err(crate::archive::canceled());
         }
     }
     progress.clear();

@@ -621,11 +621,7 @@ impl App {
         let Some(p) = self.current_path().map(std::path::Path::to_path_buf) else {
             return self.error(format!("{} has no file to open in another application", self.pathless()));
         };
-        let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-        match crate::external::open(&p) {
-            Ok(()) => self.flash(format!("Opening {name} in its default application")),
-            Err(e) => self.error(format!("Can't open {name}: {e}")),
-        }
+        self.message = Some(crate::external::open_message(&p, &file_label(&p), false));
     }
 
     /// Opens this file in the default web browser (or `$BROWSER`).
@@ -633,11 +629,7 @@ impl App {
         let Some(p) = self.current_path().map(std::path::Path::to_path_buf) else {
             return self.error(format!("{} has no file to open in a web browser", self.pathless()));
         };
-        let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-        match crate::external::open_in_browser(&p) {
-            Ok(()) => self.flash(format!("Opening {name} in the web browser")),
-            Err(e) => self.error(format!("Can't open {name} in a web browser: {e}")),
-        }
+        self.message = Some(crate::external::open_message(&p, &file_label(&p), true));
     }
 
     /// Asks the caller to run the editor on this file, warning first (and
@@ -646,24 +638,24 @@ impl App {
         let Some(p) = self.current_path().map(std::path::Path::to_path_buf) else {
             return self.error(format!("{} has no file to edit", self.pathless()));
         };
-        let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-        match crate::external::looks_binary(&p) {
-            Err(e) => self.error(format!("Can't edit {name}: {e}")),
-            Ok(true) if warned.as_ref() != Some(&p) => {
-                self.error(format!("{name} doesn't look like a text file; press V again to edit it anyway"));
-                self.edit_warned = Some(p);
+        match crate::external::edit_check(&p, &file_label(&p), warned.as_deref(), 'V') {
+            Ok(()) => self.want_edit = Some(p),
+            Err((m, warning)) => {
+                self.error(m);
+                if warning {
+                    self.edit_warned = Some(p);
+                }
             }
-            Ok(_) => self.want_edit = Some(p),
         }
     }
 
     /// After the editor exits: reloads the file, keeping the place.
     pub fn edited(&mut self, result: std::io::Result<std::process::ExitStatus>) {
-        let editor = crate::external::editor();
-        match result {
-            Err(e) => return self.error(format!("Can't run editor \"{editor}\": {e} (set $VISUAL or $EDITOR)")),
-            Ok(s) if !s.success() => self.error(format!("Editor \"{editor}\" exited with {s}")),
-            Ok(_) => {}
+        if let Some(m) = crate::external::editor_error(&result) {
+            self.error(m);
+            if result.is_err() {
+                return;
+            }
         }
         self.full_redraw = true;
         let line = self.view.top_line + 1;
@@ -991,7 +983,7 @@ impl App {
         // a preprocessor still shows as compressed.
         let head = path
             .as_deref()
-            .and_then(file_head)
+            .and_then(|p| crate::external::file_head(p, HEAD).ok())
             .unwrap_or_else(|| doc.bytes()[..doc.len().min(HEAD)].to_vec());
         row("MIME type", mime_type(&head));
         if view.ansi {
@@ -1907,16 +1899,7 @@ impl App {
     }
 
     fn key_page(&mut self, k: KeyEvent, scroll: usize, info: bool) {
-        let max = self.page_lines().len().saturating_sub(self.text_rows());
-        let page = self.text_rows().saturating_sub(1).max(1);
-        let scroll = match k.code {
-            KeyCode::Up | KeyCode::Char('k') => scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => scroll + 1,
-            KeyCode::PageUp | KeyCode::Char('b') => scroll.saturating_sub(page),
-            KeyCode::PageDown | KeyCode::Char(' ') => scroll + page,
-            _ => return,
-        };
-        let scroll = scroll.min(max);
+        let Some(scroll) = page_scroll(k.code, scroll, self.page_lines().len(), self.text_rows()) else { return };
         self.mode = if info { Mode::Info { scroll } } else { Mode::Help { scroll } };
     }
 
@@ -2277,20 +2260,7 @@ impl App {
     }
 
     fn draw_page(&self, out: &mut impl Write, scroll: usize) -> io::Result<()> {
-        let lines = self.page_lines();
-        for y in 0..self.text_rows() {
-            let mut p = Painter::new(self.width);
-            if let Some(l) = lines.get(scroll + y) {
-                let style = if l.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                    Style { bold: true, ..self.theme.text }
-                } else {
-                    self.theme.text
-                };
-                p.text(style, l);
-            }
-            p.finish(out, y + 1, self.theme.text)?;
-        }
-        Ok(())
+        draw_page(out, &self.theme, self.width, &self.page_lines(), scroll, self.text_rows())
     }
 
     /// The theme picker, over the bottom of the text, while it's open.
@@ -2403,23 +2373,7 @@ impl App {
                 PromptKind::Filter => "Show lines matching (!pattern: not matching; empty: all)",
             };
             let regex = if self.opts.regex && matches!(kind, PromptKind::Find(_)) { " [regex]" } else { "" };
-            let label = format!("{label}{regex}: ");
-            let room = self.width.saturating_sub(label.width() + 1);
-            let shown: String = {
-                let chars: Vec<char> = input.chars().collect();
-                let mut start = chars.len();
-                let mut w = 0;
-                while start > 0 && w < room {
-                    start -= 1;
-                    w += unicode_width::UnicodeWidthChar::width(chars[start]).unwrap_or(0);
-                }
-                chars[start..].iter().collect()
-            };
-            p.text(Style { bold: true, ..self.theme.text }, &label);
-            p.text(self.theme.text, &shown);
-            let cx = (label.width() + shown.width()).min(self.width.saturating_sub(1));
-            p.finish(out, y, self.theme.text)?;
-            return queue!(out, cursor::MoveTo(cx as u16, y as u16), cursor::Show);
+            return p.prompt(out, y, &self.theme, &format!("{label}{regex}: "), input, "");
         }
         match &self.message {
             Some((m, true)) => p.text(self.theme.error, m),
@@ -2499,6 +2453,41 @@ fn hex_printable(b: u8, enc: Encoding) -> bool {
 }
 
 /// Accumulates one screen row of styled text, clipped to the screen width.
+/// Where a key moves a help or info page of `len` lines shown in `rows`
+/// rows, scrolled to `scroll`; `None` if it isn't a scrolling key.
+pub(crate) fn page_scroll(code: KeyCode, scroll: usize, len: usize, rows: usize) -> Option<usize> {
+    let page = rows.saturating_sub(1).max(1);
+    let scroll = match code {
+        KeyCode::Up | KeyCode::Char('k') => scroll.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => scroll + 1,
+        KeyCode::PageUp | KeyCode::Char('b') => scroll.saturating_sub(page),
+        KeyCode::PageDown | KeyCode::Char(' ') => scroll + page,
+        _ => return None,
+    };
+    Some(scroll.min(len.saturating_sub(rows)))
+}
+
+/// Draws a help or info page from line `scroll` in the `rows` rows under
+/// the status bar, with headings (lines starting with a capital) in bold.
+pub(crate) fn draw_page(
+    out: &mut impl Write,
+    theme: &Theme,
+    width: usize,
+    lines: &[impl AsRef<str>],
+    scroll: usize,
+    rows: usize,
+) -> io::Result<()> {
+    for y in 0..rows {
+        let mut p = Painter::new(width);
+        if let Some(l) = lines.get(scroll + y).map(AsRef::as_ref) {
+            let heading = l.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+            p.text(if heading { Style { bold: true, ..theme.text } } else { theme.text }, l);
+        }
+        p.finish(out, y + 1, theme.text)?;
+    }
+    Ok(())
+}
+
 pub(crate) struct Painter {
     segs: Vec<(Style, String)>,
     col: usize,
@@ -2530,6 +2519,19 @@ impl Painter {
                 break;
             }
         }
+    }
+
+    /// A prompt on line `y`: `label`, as much of the end of `input` as
+    /// fits, then `hint`, with the cursor after the input.
+    pub fn prompt(mut self, out: &mut impl Write, y: usize, theme: &Theme, label: &str, input: &str, hint: &str) -> io::Result<()> {
+        let width = self.width;
+        let shown = crate::browser::truncate_left(input, width.saturating_sub(label.width() + 1));
+        self.text(Style { bold: true, ..theme.text }, label);
+        self.text(theme.text, &shown);
+        self.text(theme.hint, hint);
+        let cx = (label.width() + shown.width()).min(width.saturating_sub(1));
+        self.finish(out, y, theme.text)?;
+        queue!(out, cursor::MoveTo(cx as u16, y as u16), cursor::Show)
     }
 
     pub fn finish(mut self, out: &mut impl Write, y: usize, fill: Style) -> io::Result<()> {
@@ -2567,16 +2569,9 @@ impl Painter {
 /// `infer` knows.
 const HEAD: usize = 8192;
 
-/// The first bytes of a regular file. None for anything else: a named
-/// pipe has been read already, and opening it again would wait for a writer.
-fn file_head(path: &std::path::Path) -> Option<Vec<u8>> {
-    use std::io::Read;
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-        return None;
-    }
-    let mut head = Vec::with_capacity(HEAD);
-    let _ = std::fs::File::open(path).ok()?.take(HEAD as u64).read_to_end(&mut head);
-    Some(head)
+/// A file's name for messages, or its whole path if it has no name.
+fn file_label(p: &Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// The MIME type recognized from a file's first bytes, with the usual
@@ -2776,13 +2771,13 @@ mod tests {
         // SAFETY: a valid C string naming a path; mkfifo only creates it.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         // Opening the pipe would wait for a writer that never comes.
-        assert_eq!(file_head(&path), None);
+        assert!(crate::external::file_head(&path, HEAD).is_err());
         // Nor does editing it (V), which checks for binary contents first.
         let mut a = App::new(vec![Source::Path(path.clone())], 0, Document::from_bytes("fifo", b"x\n".to_vec()), opts());
         a.request_edit(None);
         assert!(a.want_edit.is_none());
         assert!(matches!(&a.message, Some((m, true)) if m.contains("not a regular file")), "{:?}", a.message);
-        assert!(file_head(std::path::Path::new("samples/project.zip")).is_some_and(|h| h.starts_with(b"PK")));
+        assert!(crate::external::file_head(Path::new("samples/project.zip"), HEAD).is_ok_and(|h| h.starts_with(b"PK")));
         let _ = std::fs::remove_file(&path);
     }
 

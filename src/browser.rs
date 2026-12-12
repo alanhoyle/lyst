@@ -1,6 +1,6 @@
 //! Directory browser shown when lyst is started without a file.
 
-use crate::app::{Options, Painter, Style, Theme};
+use crate::app::{App, Options, Painter, Style, Theme};
 use crate::findfiles::Walk;
 use crate::goto::DirPrompt;
 use crate::usage::Usage;
@@ -15,6 +15,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The narrowest window the preview pane is shown in.
 const PREVIEW_MIN_WIDTH: usize = 90;
+
+/// How many previews are kept to show again.
+const PREVIEWS_KEPT: usize = 8;
 
 /// The narrowest the file list gets beside the preview pane.
 const LIST_MIN_WIDTH: usize = 40;
@@ -130,6 +133,12 @@ impl Entry {
     }
 
     /// Name as shown in the listing.
+    /// Its size and modification time, to tell whether a kept preview of
+    /// it still holds.
+    fn stamp(&self) -> crate::preview::Stamp {
+        (self.size, self.modified)
+    }
+
     fn label(&self) -> String {
         if self.is_dir && self.name != ".." {
             format!("{}/", self.name)
@@ -186,6 +195,8 @@ DISPLAY
   F5 or Ctrl-R              reread the directory
   P or F6                   show the selected file in a pane beside the
                             list (in windows at least 90 columns wide)
+  Shift + arrows, PgUp,     scroll the preview (the mouse wheel over it
+    PgDn, Home or End       does too)
 
 OTHER
   h, F1 or ?                this help
@@ -232,6 +243,8 @@ pub struct Browser {
     pane: Option<crate::preview::Preview>,
     /// Reads previews in the background.
     loader: crate::preview::Loader,
+    /// Recent previews, most recent first, to show again without reading.
+    cache: std::collections::VecDeque<crate::preview::Preview>,
     /// Whether the pane says it's loading (to redraw when that changes).
     said_loading: bool,
     /// The viewer's display settings, for previews; no pane until they're set.
@@ -286,6 +299,7 @@ impl Browser {
                 ..crate::job::Limits::PREVIEW
             }),
             said_loading: false,
+            cache: std::collections::VecDeque::new(),
             opts: None,
             jump: None,
             usage: None,
@@ -376,8 +390,7 @@ impl Browser {
 
     /// Re-reads the directory, keeping the selection on the same name.
     pub fn refresh(&mut self) {
-        self.pane = None;
-        self.loader.cancel();
+        self.forget_previews();
         if self.find.is_some() {
             return self.update_find(true);
         }
@@ -411,8 +424,29 @@ impl Browser {
     }
 
     pub fn resize(&mut self, w: u16, h: u16) {
+        if h as usize != self.height {
+            // Directory previews list as many names as fit.
+            self.forget_previews();
+        }
         self.width = w as usize;
         self.height = h as usize;
+    }
+
+    /// Drops the preview shown and those kept, to read them again.
+    fn forget_previews(&mut self) {
+        self.pane = None;
+        self.cache.clear();
+        self.loader.cancel();
+    }
+
+    /// The preview of `path`, if it's shown, for the viewer: its document if
+    /// it's complete (see `Preview::complete`), and the line it's scrolled
+    /// to.
+    pub fn take_preview(&mut self, path: &Path) -> (Option<crate::doc::Document>, Option<usize>) {
+        let Some(pane) = self.pane.take_if(|p| p.path == path) else { return (None, None) };
+        let crate::preview::Content::View(app) = pane.content else { return (None, None) };
+        let line = app.top_line();
+        (pane.complete.then(|| app.into_document()), Some(line))
     }
 
     pub fn flash(&mut self, s: impl Into<String>) {
@@ -459,7 +493,7 @@ impl Browser {
     /// which previews use.
     pub fn set_options(&mut self, opts: Options) {
         self.opts = Some(opts);
-        self.pane = None;
+        self.forget_previews();
     }
 
     /// The preview pane's first column and width, when it's shown: on,
@@ -476,6 +510,18 @@ impl Browser {
     /// The width of the file list: all of the window, less the pane.
     fn list_width(&self) -> usize {
         self.pane_area().map_or(self.width, |(x, _)| x - 1)
+    }
+
+    /// Scrolls the preview shown with `scroll`; false if none is shown or
+    /// `scroll` doesn't apply.
+    fn scroll_preview(&mut self, scroll: impl FnOnce(&mut App) -> bool) -> bool {
+        if self.pane_area().is_none() {
+            return false;
+        }
+        match self.pane.as_mut().map(|p| &mut p.content) {
+            Some(crate::preview::Content::View(app)) => scroll(app),
+            _ => false,
+        }
     }
 
     fn toggle_preview(&mut self) {
@@ -710,6 +756,9 @@ impl Browser {
         }
         if self.goto.is_some() {
             self.goto_key(k);
+            return Action::None;
+        }
+        if k.modifiers.contains(KeyModifiers::SHIFT) && self.scroll_preview(|app| app.scroll_preview(k.code)) {
             return Action::None;
         }
         if let Some(action) = self.find_key(k) {
@@ -949,6 +998,10 @@ impl Browser {
             self.goto = None;
             return Some(Action::None);
         }
+        if m.column as usize >= self.list_width() {
+            // Over the pane: the wheel scrolls the preview.
+            return self.scroll_preview(|app| app.wheel_preview(m.kind)).then_some(Action::None);
+        }
         match m.kind {
             MouseEventKind::ScrollDown => self.sel = (self.sel + 3 * cols).min(last),
             MouseEventKind::ScrollUp => self.sel = self.sel.saturating_sub(3 * cols),
@@ -1086,7 +1139,9 @@ impl Browser {
         if let Some((path, loaded)) = self.loader.poll(self.show_hidden, area.3) {
             let selected = self.entries.get(self.sel).is_some_and(|e| e.path == path);
             if let (true, Some(opts)) = (selected, &self.opts) {
-                self.pane = Some(crate::preview::Preview::new(path, loaded, opts, area));
+                let mut p = crate::preview::Preview::new(path, loaded, opts, area);
+                p.stamp = self.entries.get(self.sel).map_or((None, None), Entry::stamp);
+                self.pane = Some(p);
                 return true;
             }
             return false;
@@ -1121,10 +1176,21 @@ impl Browser {
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let mut title = Painter::new_at(x, w);
         title.text(Style { bold: true, ..self.theme.text }, &format!(" {name}"));
+        let stamp = e.stamp();
+        if !self.pane.as_ref().is_some_and(|p| p.path == path) {
+            // Keep the one shown, and show this one if it's kept.
+            if let Some(old) = self.pane.take() {
+                self.cache.push_front(old);
+                self.cache.truncate(PREVIEWS_KEPT);
+            }
+            if let Some(i) = self.cache.iter().position(|p| p.path == path && p.stamp == stamp) {
+                self.pane = self.cache.remove(i);
+                self.loader.cancel();
+            }
+        }
         if !self.pane.as_ref().is_some_and(|p| p.path == path) {
             // Not read yet: ask for it (the loader starts once the
             // selection settles) and show the name meanwhile.
-            self.pane = None;
             self.loader.request(&path);
             let waited = self.loader.waited().unwrap_or_default();
             let status = if self.loader.stuck() {
@@ -1784,6 +1850,71 @@ mod tests {
         out.clear();
         b.draw(&mut out).unwrap();
         crate::app::render(&out, w, h)
+    }
+
+    #[test]
+    fn the_preview_scrolls_is_kept_and_hands_over_to_the_viewer() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("lyst-browser-preview-scroll-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let lines: String = (1..=100).map(|i| format!("{i}\n")).collect();
+        fs::write(dir.join("a.txt"), &lines).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(lines.as_bytes()).unwrap();
+        fs::write(dir.join("b.txt.gz"), gz.finish().unwrap()).unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        let top = |b: &mut Browser| frame(b, 120, 12).screen().contents_between(2, 62, 2, 66).trim_end().to_string();
+        assert_eq!(b.entries[b.sel].name, "a.txt");
+        assert_eq!(top(&mut b), "1");
+
+        // Shift + keys scroll it; plain keys still move the selection.
+        let shift = |c| KeyEvent::new(c, KeyModifiers::SHIFT);
+        b.on_key(shift(KeyCode::Down));
+        assert_eq!(top(&mut b), "2");
+        b.on_key(shift(KeyCode::PageDown));
+        assert_eq!(top(&mut b), "10");
+        b.on_key(shift(KeyCode::End));
+        assert_eq!(top(&mut b), "92");
+        b.on_key(shift(KeyCode::Home));
+        assert_eq!(top(&mut b), "1");
+
+        // The wheel over the pane scrolls it; over the list it moves the selection.
+        let wheel = |kind, column| MouseEvent { kind, column, row: 3, modifiers: KeyModifiers::NONE };
+        assert!(b.on_mouse(wheel(MouseEventKind::ScrollDown, 90)).is_some());
+        assert_eq!(top(&mut b), "4");
+        assert_eq!(b.entries[b.sel].name, "a.txt");
+
+        // Enter takes the line it's scrolled to; a plain file is read again.
+        let (doc, line) = b.take_preview(&dir.join("a.txt"));
+        assert!(doc.is_none());
+        assert_eq!(line, Some(4));
+        assert!(b.pane.is_none());
+
+        // A decompressed file, all there, is handed over as it is.
+        b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(top(&mut b), "1");
+        let (doc, line) = b.take_preview(&dir.join("b.txt.gz"));
+        assert_eq!(doc.map(|d| d.line_count()), Some(100));
+        assert_eq!(line, Some(1));
+        assert!(b.take_preview(&dir.join("b.txt.gz")).0.is_none());
+
+        // Going back to a file shown before shows it at once, as it was left.
+        assert_eq!(top(&mut b), "1");
+        b.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(top(&mut b), "1");
+        b.on_key(shift(KeyCode::Down));
+        b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(top(&mut b), "1");
+        b.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let mut out = Vec::new();
+        b.draw(&mut out).unwrap();
+        assert!(!b.waiting());
+        assert_eq!(crate::app::render(&out, 120, 12).screen().contents_between(2, 62, 2, 66).trim_end(), "2");
+        // F5 forgets them.
+        b.refresh();
+        assert!(b.cache.is_empty() && b.pane.is_none());
     }
 
     #[test]

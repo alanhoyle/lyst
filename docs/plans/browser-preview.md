@@ -1,6 +1,6 @@
 # Plan: a preview pane in the file browser
 
-Status: **phases 1 and 2 done** (December 2026); phases 3 and 4 not started.
+Status: **phases 1 to 3 done** (December 2026); phase 4 (optional) not started.
 
 ## Problem
 
@@ -224,6 +224,18 @@ file. Loading is a background job, like `U` and `F`:
 3. **Polish.** The cache, handing the document to the viewer on Enter,
    scrolling the preview, the mouse, the `--preview*` options and saving
    them in settings.
+
+   **As built:** Shift with Up/Down, PgUp/PgDn, Home/End and Left/Right
+   scrolls the preview, and the wheel over the pane does (clicks there
+   still do nothing). Some terminals keep Shift+arrows or Shift+PgUp for
+   themselves, so the wheel may be the only way there. Enter opens the
+   viewer at the preview's top line, and takes over the preview's
+   `Document` when it's converted and nothing was cut short
+   (`Preview::complete`). A plain file is opened again in full, so it's
+   memory-mapped and can be followed. The last 8 previews are kept, keyed by
+   path and the listing's size and modification time. They're dropped on F5,
+   on a change to the viewer's settings, and when the window's height
+   changes.
 4. **Optional:** image previews in terminals that support them (kitty
    graphics or sixel, for example with the `ratatui-image` crate's protocol
    code). Without that support, images keep their metadata table.

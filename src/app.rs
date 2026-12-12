@@ -665,6 +665,46 @@ impl App {
         self.draw_body(out)
     }
 
+    /// Scrolls a preview for a key (Up, Down, PgUp, PgDn, Home, End, Left,
+    /// Right). False for other keys.
+    pub fn scroll_preview(&mut self, code: KeyCode) -> bool {
+        let page = self.text_rows().saturating_sub(1).max(1);
+        match code {
+            KeyCode::Down => self.scroll_down(1),
+            KeyCode::Up => self.scroll_up(1),
+            KeyCode::PageDown => self.scroll_down(page),
+            KeyCode::PageUp => self.scroll_up(page),
+            KeyCode::Home => self.go_top(),
+            KeyCode::End => self.go_end(),
+            KeyCode::Right => self.hscroll_by(8),
+            KeyCode::Left => self.hscroll_by(-8),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Scrolls a preview for the mouse wheel. False for other events.
+    pub fn wheel_preview(&mut self, kind: MouseEventKind) -> bool {
+        match kind {
+            MouseEventKind::ScrollDown => self.scroll_down(3),
+            MouseEventKind::ScrollUp => self.scroll_up(3),
+            MouseEventKind::ScrollRight => self.hscroll_by(8),
+            MouseEventKind::ScrollLeft => self.hscroll_by(-8),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The line of the file at the top, counted from 1.
+    pub fn top_line(&self) -> usize {
+        self.orig_line(self.view.top_line) + 1
+    }
+
+    /// The document shown.
+    pub fn into_document(self) -> Document {
+        self.doc
+    }
+
     /// How the file is shown, for a preview's title: codec, preprocessor,
     /// table format or syntax, and hex.
     pub fn view_labels(&self) -> Vec<&str> {

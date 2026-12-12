@@ -109,7 +109,12 @@ lists every key.
     read in the background, so moving through the list never waits on a
     file; one is read once the selection stops moving, and the pane says
     `loading…` if it takes a moment. A preprocessor gets 5 seconds;
-    `--no-preview-preprocess` keeps previews from running it at all
+    `--no-preview-preprocess` keeps previews from running it at all.
+    Shift with the arrows, PgUp/PgDn or Home/End scrolls the preview, as
+    the mouse wheel over it does, and Enter views the file from where the
+    preview was scrolled to (a compressed or converted file that was
+    previewed whole isn't read again). The last few previews are kept, so
+    going back to a file shows it at once; F5 rereads them
   - From the viewer, `X`/Esc returns to the list, `[`/`]` step through the
     directory's files, and `B` opens the browser at the current file
 - `O` opens the file you're viewing in the OS's default application (`open` on

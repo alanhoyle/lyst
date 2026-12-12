@@ -245,10 +245,15 @@ impl Ui {
     fn open_selected(&mut self) {
         let b = self.browser.as_mut().expect("browser is open");
         let (files, idx) = b.file_list();
+        // The preview's document, if it's all there, and where it's scrolled.
+        let (shown, line) = b.take_preview(&files[idx]);
         let sources: Vec<Source> = files.into_iter().map(Source::Path).collect();
-        match sources[idx].load() {
+        match shown.map_or_else(|| sources[idx].load(), Ok) {
             Ok(doc) => {
                 let mut app = App::new(sources, idx, doc, self.opts.clone());
+                if let Some(n) = line.filter(|&n| n > 1) {
+                    app.goto_line(n);
+                }
                 app.from_browser = true;
                 self.viewer = Some(app);
             }
@@ -307,6 +312,29 @@ mod tests {
                 "--encoding=cp437", "--sort=size"
             ]
         );
+    }
+
+    #[test]
+    fn enter_views_the_file_where_its_preview_was_scrolled() {
+        let dir = std::env::temp_dir().join(format!("lyst-ui-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: String = (1..=100).map(|i| format!("{i}\n")).collect();
+        std::fs::write(dir.join("a.txt"), lines).unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.resize(120, 12);
+        let mut ui = Ui::with_browser(b, crate::app::test_options());
+        let mut out = Vec::new();
+        ui.draw(&mut out).unwrap();
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ui.waiting() && std::time::Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ui.tick();
+        }
+        ui.draw(&mut out).unwrap();
+        ui.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::SHIFT));
+        ui.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(ui.viewer.as_ref().map(App::top_line), Some(9));
     }
 
     #[test]

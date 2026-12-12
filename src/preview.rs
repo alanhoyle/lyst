@@ -64,8 +64,19 @@ pub struct Preview {
     pub about: String,
     /// Why it isn't all there (cut short for the preview, or damaged).
     pub note: Option<String>,
+    /// Whether the document is what the viewer would show too: converted
+    /// (decompressed, listed, preprocessed, read as a table) and nothing
+    /// cut short, so Enter can show it without reading the file again. A
+    /// plain file isn't: the viewer maps all of it, and follows it.
+    pub complete: bool,
+    /// The entry's size and modification time when it was read, to tell
+    /// whether a kept preview still holds.
+    pub stamp: Stamp,
     pub content: Content,
 }
+
+/// A file's size and modification time.
+pub type Stamp = (Option<u64>, Option<std::time::SystemTime>);
 
 impl Preview {
     /// The preview of what was read from `path`, laid out for the `w` × `h`
@@ -74,15 +85,20 @@ impl Preview {
         match loaded {
             Loaded::Doc(doc, size) => {
                 let note = doc.note.clone();
+                let converted =
+                    doc.compressed.is_some() || doc.archive.is_some() || doc.table.is_some() || doc.filter.is_some();
+                let complete = converted && note.is_none();
                 let app = App::preview(*doc, opts.clone(), x, y, w, h);
                 let mut about = app.view_labels().join("  ");
                 if !about.is_empty() {
                     about.push_str("  ");
                 }
                 about.push_str(&size);
-                Preview { path, about, note, content: Content::View(Box::new(app)) }
+                Preview { path, about, note, complete, stamp: (None, None), content: Content::View(Box::new(app)) }
             }
-            Loaded::Lines(about, lines) => Preview { path, about, note: None, content: Content::Lines(lines) },
+            Loaded::Lines(about, lines) => {
+                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Lines(lines) }
+            }
         }
     }
 }

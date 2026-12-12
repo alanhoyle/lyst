@@ -257,11 +257,14 @@ escapes from a browser frame, and fixtures are temporary directories.
   so a double-width character that doesn't fit is dropped instead of
   overflowing into the pane. The divider column keeps the two sides apart.
 
+## Decided
+
+- The pane starts off. It changes the familiar LIST-style screen and
+  starts reading files as you move. `P`, `--preview` or a saved setting
+  turns it on.
+
 ## Open questions
 
-- Should the pane be on by default? The proposal is off, because it
-  changes the familiar LIST-style screen and starts reading files as you
-  move. It's one keypress and can be saved as the default.
 - Is `P` the right key (`F6` as well)? Should the pane go on the right or
   at the bottom (a bottom option for tall, narrow terminals)?
 - Should a click in the pane open the file, or do nothing?

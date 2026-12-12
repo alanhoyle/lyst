@@ -144,7 +144,7 @@ pub fn read(path: &Path, hidden: bool, (cols, rows): (usize, usize)) -> Loaded {
         let text = format!("{kind}: too large to preview");
         return lines(size, vec![text, String::new(), "Enter to view it".into()]);
     }
-    let picture = is_image(path).then(|| crate::picture::load(path, cols, crate::picture::rows_for(rows)).ok()).flatten();
+    let picture = crate::picture::is_image(path).then(|| crate::picture::load(path, cols, crate::picture::rows_for(rows)).ok()).flatten();
     match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES)) {
         Ok(doc) => match picture {
             Some(p) => Loaded::Image(Box::new(doc), p, size),
@@ -153,15 +153,6 @@ pub fn read(path: &Path, hidden: bool, (cols, rows): (usize, usize)) -> Loaded {
         Err(e) if e.kind() == io::ErrorKind::Interrupted => lines(size, vec!["Canceled".into()]),
         Err(e) => lines(size, vec![format!("Can't read it: {e}")]),
     }
-}
-
-/// Whether `path` is an image, as lyst recognizes one.
-fn is_image(path: &Path) -> bool {
-    use crate::data::{Kind, media::What};
-    crate::archive::Origin::file(path)
-        .ok()
-        .and_then(|o| crate::data::detect(&o))
-        .is_some_and(|k| matches!(k, Kind::Media(m) if m.what == What::Image))
 }
 
 /// The kind of data file `path` is, if lyst reads it whole to show it.

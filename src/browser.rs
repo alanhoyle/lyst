@@ -1238,21 +1238,11 @@ impl Browser {
                 }
             }
             crate::preview::Content::Image(picture, table) => {
-                let (truecolor, blank) = (self.truecolor, self.theme.text.bg);
-                let color = |px: crate::picture::Pixel| px.map_or(blank, |c| crate::picture::color(c, truecolor));
                 let used = picture.rows.len() + 1;
                 for y in 0..area.3 {
                     let mut p = Painter::new_at(area.0, area.2);
                     if let Some(row) = picture.rows.get(y) {
-                        for &(top, bottom) in row {
-                            // The top pixel in the foreground, the bottom one behind it.
-                            let (ch, fg, bg) = match (top, bottom) {
-                                (Some(_), _) => ('▀', color(top), color(bottom)),
-                                (None, Some(_)) => ('▄', color(bottom), blank),
-                                (None, None) => (' ', blank, blank),
-                            };
-                            p.put(crate::app::st(fg, bg), ch, 1);
-                        }
+                        crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
                     } else if table.is_some() && y >= used {
                         break;
                     }

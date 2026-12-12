@@ -120,7 +120,8 @@ lists every key.
     their metadata, with half-block characters, two pixels to a character,
     so it works in any terminal with color. They're in 24-bit color where
     `COLORTERM` says the terminal has it (`truecolor` or `24bit`), and in its
-    256 colors otherwise. Other image formats show their metadata only
+    256 colors otherwise. Other image formats show their metadata only.
+    Enter views the picture full screen
   - From the viewer, `X`/Esc returns to the list, `[`/`]` step through the
     directory's files, and `B` opens the browser at the current file
 - `O` opens the file you're viewing in the OS's default application (`open` on
@@ -248,8 +249,12 @@ lists every key.
       creation date, camera and location where recorded, and an MP4's audio
       track and tags
 
-    To see such a file's bytes instead, give it on standard input:
-    `lyst < photo.jpg` shows a hex dump
+    JPEG, PNG, GIF, WebP, TIFF, BMP and ICO images open as their picture,
+    fitted to the screen and drawn with half-block characters (two pixels to
+    a character, in 24-bit color if `COLORTERM` says the terminal has it);
+    `I` switches between the picture and the metadata table. To see such a
+    file's bytes instead, give it on standard input: `lyst < photo.jpg`
+    shows a hex dump
   - The `=` page describes the table: "R data.frame x: 6 rows × 5 columns",
     "BAM file: 8 alignments, 2 reference sequences". A table too large to
     convert whole (over 256 MB of text) shows its first rows, with a message.

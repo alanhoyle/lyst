@@ -260,6 +260,10 @@ file. Loading is a background job, like `U` and `F`:
    - Transparent pixels show the theme's background.
    - Previews are now dropped when the window's width changes too, since
      pictures are scaled to the pane.
+   - The full viewer draws pictures too, fitted to the screen and centered,
+     with `I` switching to the metadata table. It decodes them only for a
+     regular file on disk, not for an image taken from an archive, and never
+     in a preview's viewer, which the pane draws itself.
 
 ## Tests
 

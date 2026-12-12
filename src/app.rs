@@ -40,6 +40,9 @@ SEARCHING
 DISPLAY
   w                         toggle line wrap
   H                         toggle hex dump
+  I                         an image's picture, or its metadata table:
+                            JPEG, PNG, GIF, WebP, TIFF, BMP and ICO open
+                            as a picture, drawn two pixels a character
   E                         cycle encoding: UTF-8, CP437, Latin-1, 7-bit
   #                         toggle line numbers
   S                         toggle syntax highlighting
@@ -480,6 +483,19 @@ struct View {
     derived: Option<Box<Derived>>,
     /// The selected line of an archive listing, which Enter opens.
     row: Option<usize>,
+    /// An image file's picture, shown in place of its metadata table.
+    image: Option<Box<Image>>,
+    /// Whether this file was checked for a picture.
+    image_tried: bool,
+}
+
+/// An image file's decoded picture, and how it's shown.
+struct Image {
+    decoded: crate::picture::Decoded,
+    /// Scaled to the text area last drawn: its columns and rows.
+    fitted: Option<((usize, usize), crate::picture::Picture)>,
+    /// Shown rather than the metadata table (I switches).
+    on: bool,
 }
 
 /// The original document behind a filtered or sorted one.
@@ -571,6 +587,8 @@ pub struct App {
     height: usize,
     /// Whether the status and bottom bars are drawn (not in a preview).
     chrome: bool,
+    /// Whether pictures are drawn in 24-bit color.
+    truecolor: bool,
     /// line index -> wrapped row count, for the current width/encoding.
     wrap_cache: HashMap<usize, usize>,
     pub quit: bool,
@@ -596,6 +614,12 @@ pub struct App {
 
 impl App {
     pub fn new(sources: Vec<Source>, first: usize, doc: Document, opts: Options) -> Self {
+        Self::build(sources, first, doc, opts, true)
+    }
+
+    /// A viewer, drawn with its status and bottom bars (`chrome`) or as a
+    /// preview without them.
+    fn build(sources: Vec<Source>, first: usize, doc: Document, opts: Options, chrome: bool) -> Self {
         let (w, h) = terminal::size().unwrap_or((80, 25));
         let theme = Theme::new(opts.classic);
         let slots: Vec<Slot> = sources.into_iter().map(|source| Slot { source, parked: None }).collect();
@@ -616,7 +640,8 @@ impl App {
             top: 0,
             width: w as usize,
             height: h as usize,
-            chrome: true,
+            chrome,
+            truecolor: crate::picture::truecolor(),
             wrap_cache: HashMap::new(),
             quit: false,
             quit_all: false,
@@ -630,6 +655,7 @@ impl App {
             last_click: None,
         };
         app.view = app.fresh_view();
+        app.attach_image();
         if app.view.hex && !app.opts.hex {
             app.flash("Binary file: showing hex (H to toggle)");
         }
@@ -645,8 +671,7 @@ impl App {
     pub fn preview(doc: Document, mut opts: Options, x: usize, y: usize, w: usize, h: usize) -> Self {
         opts.follow = false;
         let path = PathBuf::from(&doc.name);
-        let mut app = App::new(vec![Source::Path(path)], 0, doc, opts);
-        app.chrome = false;
+        let mut app = App::build(vec![Source::Path(path)], 0, doc, opts, false);
         app.message = None;
         app.place(x, y, w, h);
         app
@@ -726,6 +751,66 @@ impl App {
             labels.push(h.name());
         }
         labels
+    }
+
+    /// Decodes the picture of an image file being viewed, the first time
+    /// it's shown. Not in a preview, which has its own, nor for a file
+    /// taken from an archive.
+    fn attach_image(&mut self) {
+        if !self.chrome || self.view.image_tried || !self.stack.is_empty() {
+            return;
+        }
+        self.view.image_tried = true;
+        let Some(path) = self.current_path().map(Path::to_path_buf) else { return };
+        if self.view.hex || !crate::picture::is_image(&path) {
+            return;
+        }
+        let name = path.display().to_string();
+        match crate::preprocess::with_progress("Decoding", &name, move |_| crate::picture::decode(&path)) {
+            Ok(Ok(decoded)) => self.view.image = Some(Box::new(Image { decoded, fitted: None, on: true })),
+            Ok(Err(e)) => self.flash(format!("Can't show the picture: {e}")),
+            Err(e) => self.flash(format!("Not showing the picture: {e}")),
+        }
+    }
+
+    /// Whether the picture of an image file is shown.
+    fn picture_on(&self) -> bool {
+        self.view.image.as_ref().is_some_and(|i| i.on) && !self.view.hex
+    }
+
+    /// I: switches an image file between its picture and its metadata.
+    fn toggle_picture(&mut self) {
+        match &mut self.view.image {
+            Some(i) => {
+                i.on = !i.on;
+                if i.on && self.view.hex {
+                    self.view.hex = false;
+                }
+            }
+            None => self.flash("I shows the picture of an image file (JPEG, PNG, GIF, WebP, TIFF, BMP or ICO)"),
+        }
+    }
+
+    /// The picture, scaled to fit the text area and centered in it.
+    fn draw_picture(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let (cols, rows) = (self.width, self.text_rows());
+        if let Some(img) = self.view.image.as_mut()
+            && img.fitted.as_ref().is_none_or(|(size, _)| *size != (cols, rows))
+        {
+            img.fitted = Some(((cols, rows), img.decoded.fit(cols, rows)));
+        }
+        let Some((_, picture)) = self.view.image.as_ref().and_then(|i| i.fitted.as_ref()) else { return Ok(()) };
+        let top = rows.saturating_sub(picture.rows.len()) / 2;
+        let left = cols.saturating_sub(picture.width()) / 2;
+        for y in 0..rows {
+            let mut p = self.painter();
+            if let Some(row) = y.checked_sub(top).and_then(|r| picture.rows.get(r)) {
+                p.text(self.theme.text, &" ".repeat(left));
+                crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
+            }
+            p.finish(out, self.row(y), self.theme.text)?;
+        }
+        Ok(())
     }
 
     fn fresh_view(&self) -> View {
@@ -823,6 +908,7 @@ impl App {
             Ok(doc) => {
                 self.view = View::new(&doc, &self.opts);
                 self.doc = doc;
+                self.attach_image();
                 self.invalidate_layout();
                 self.goto_line(line);
                 self.show_note();
@@ -1564,6 +1650,7 @@ impl App {
         self.invalidate_layout();
         self.flash(format!("File {} of {}: {}", idx + 1, self.slots.len(), self.doc.name));
         self.show_note();
+        self.attach_image();
     }
 
     /// Called periodically; reloads the file in follow mode.
@@ -1896,6 +1983,7 @@ impl App {
                 self.flash(if self.opts.wrap { "Wrap on" } else { "Wrap off" });
             }
             KeyCode::Char('H') => self.toggle_hex(),
+            KeyCode::Char('i' | 'I') => self.toggle_picture(),
             KeyCode::Char('&') => self.prompt(PromptKind::Filter),
             KeyCode::Char('>') => self.sort_by_column(false),
             KeyCode::Char('<') => self.sort_by_column(true),
@@ -2179,6 +2267,7 @@ impl App {
         match self.mode {
             Mode::Help { scroll } | Mode::Info { scroll } => self.draw_page(out, scroll)?,
             _ if self.view.hex => self.draw_hex(out)?,
+            _ if self.picture_on() => self.draw_picture(out)?,
             _ if self.view.table.is_some() => {
                 self.normalize();
                 self.draw_table(out)?;
@@ -2506,6 +2595,9 @@ impl App {
             "File info ".to_string()
         } else if matches!(self.mode, Mode::Themes(_)) {
             "Themes ".to_string()
+        } else if self.picture_on() {
+            let (w, h) = self.view.image.as_ref().map_or((0, 0), |i| i.decoded.size);
+            format!("Picture {w} × {h}  (I: details)  {} ", flags.join(" "))
         } else if self.view.hex {
             let (_, end) = self.visible_range();
             let pct = if self.doc.len() == 0 { 100 } else { end * 100 / self.doc.len() };
@@ -2567,6 +2659,14 @@ impl App {
             None if matches!(self.mode, Mode::Themes(_)) => p.text(
                 self.theme.hint,
                 " Up/Down Preview  A-Z Jump to a name  Enter Keep  Esc Cancel",
+            ),
+            None if self.picture_on() => p.text(
+                self.theme.hint,
+                if self.slots.len() > 1 {
+                    " h Help  I Details  [ ] Other files  O Open in an app  X Exit"
+                } else {
+                    " h Help  I Details  O Open in an app  X Exit"
+                },
             ),
             None if self.view.row.is_some() && !self.view.hex => p.text(
                 self.theme.hint,
@@ -2776,6 +2876,45 @@ fn mime_type(head: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_open_as_a_picture_and_i_shows_their_metadata() {
+        let photo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg");
+        let source = Source::Path(photo.clone());
+        let doc = source.load().unwrap();
+        let mut app = App::new(vec![source], 0, doc, opts());
+        app.resize(80, 24);
+        app.truecolor = true;
+        let screen = |app: &mut App| {
+            let mut out = Vec::new();
+            app.draw(&mut out).unwrap();
+            render(&out, 80, 24)
+        };
+        let s = screen(&mut app);
+        assert!(s.screen().contents_between(0, 0, 0, 80).contains("Picture 64 × 48  (I: details)"));
+        // 64 × 48 pixels, as large as fits 22 rows: 59 × 44 pixels, centered.
+        let picture_row = s.screen().contents_between(1, 0, 1, 80);
+        assert_eq!(picture_row.trim(), "▀".repeat(59));
+        assert!(matches!(s.screen().cell(1, 11).unwrap().fgcolor(), vt100::Color::Rgb(..)));
+        assert!(s.screen().contents_between(23, 0, 23, 80).contains("I Details"));
+
+        app.on_key(KeyEvent::new(KeyCode::Char('I'), KeyModifiers::NONE));
+        let s = screen(&mut app);
+        assert!(s.screen().contents_between(1, 0, 1, 80).starts_with("Section"));
+        app.on_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert!(screen(&mut app).screen().contents_between(1, 0, 1, 80).contains('▀'));
+
+        // A file that isn't an image says what I is for.
+        let source = Source::Path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/people.csv"));
+        let mut app = App::new(vec![source], 0, Document::from_bytes("people.csv", b"a,b\n".to_vec()), opts());
+        app.on_key(KeyEvent::new(KeyCode::Char('I'), KeyModifiers::NONE));
+        assert!(app.message.as_ref().is_some_and(|(m, _)| m.starts_with("I shows the picture")));
+
+        // A preview doesn't decode it: the pane draws its own.
+        let doc = Source::Path(photo).load().unwrap();
+        let app = App::preview(doc, opts(), 0, 0, 40, 10);
+        assert!(app.view.image.is_none());
+    }
 
     #[test]
     fn a_preview_draws_only_in_its_area() {

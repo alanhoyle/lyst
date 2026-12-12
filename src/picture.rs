@@ -1,4 +1,4 @@
-//! Images for the browser's preview pane, drawn with half blocks: each
+//! Images for the viewer and the browser's preview pane, drawn with half blocks: each
 //! character cell shows two pixels, one above the other, as `▀` in the top
 //! pixel's color on the bottom pixel's. That works in any terminal with
 //! color, unlike the kitty and sixel image protocols, and draws like text,
@@ -32,9 +32,26 @@ pub fn rows_for(rows: usize) -> usize {
     if rows >= 12 { rows * 2 / 3 } else { rows }
 }
 
+/// The most pixels across or down kept of a decoded image: plenty for any
+/// terminal, at two pixels a cell.
+const MAX_KEPT: u32 = 2048;
+
 /// The image at `path`, turned the way its EXIF orientation says, scaled to
 /// fit `cols` × `rows` cells, keeping its proportions.
 pub fn load(path: &Path, cols: usize, rows: usize) -> Result<Picture, String> {
+    Ok(decode(path)?.fit(cols, rows))
+}
+
+/// A decoded image, ready to be scaled to the screen: turned the way its
+/// EXIF orientation says, and its own size in pixels before being shrunk
+/// to at most `MAX_KEPT` across and down.
+pub struct Decoded {
+    img: DynamicImage,
+    pub size: (u32, u32),
+}
+
+/// Decodes the image at `path`.
+pub fn decode(path: &Path) -> Result<Decoded, String> {
     let mut reader = ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_ALLOC);
@@ -43,7 +60,20 @@ pub fn load(path: &Path, cols: usize, rows: usize) -> Result<Picture, String> {
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     img.apply_orientation(orientation);
-    Ok(fit(&img, cols, rows))
+    let size = (img.width(), img.height());
+    if size.0 > MAX_KEPT || size.1 > MAX_KEPT {
+        img = img.resize(MAX_KEPT, MAX_KEPT, FilterType::Triangle);
+    }
+    Ok(Decoded { img, size })
+}
+
+impl Decoded {
+    /// The picture, scaled to fit `cols` × `rows` cells.
+    pub fn fit(&self, cols: usize, rows: usize) -> Picture {
+        let mut p = fit(&self.img, cols, rows);
+        p.size = self.size;
+        p
+    }
 }
 
 /// `img` scaled to fit `cols` × `rows` cells: `cols` pixels across and two
@@ -64,6 +94,42 @@ fn fit(img: &DynamicImage, cols: usize, rows: usize) -> Picture {
     };
     let rows = (0..h.div_ceil(2)).map(|cy| (0..w).map(|x| (pixel(x, cy * 2), pixel(x, cy * 2 + 1))).collect()).collect();
     Picture { size, rows }
+}
+
+impl Picture {
+    /// Its width in cells.
+    pub fn width(&self) -> usize {
+        self.rows.first().map_or(0, Vec::len)
+    }
+}
+
+/// Paints a row of a picture's cells on `p`: the top pixel in the
+/// foreground of `▀`, the bottom one behind it. Transparent pixels show
+/// `blank`.
+pub(crate) fn paint(p: &mut crate::app::Painter, row: &[(Pixel, Pixel)], truecolor: bool, blank: Color) {
+    let color = |px: Pixel| px.map_or(blank, |c| color(c, truecolor));
+    for &(top, bottom) in row {
+        let (ch, fg, bg) = match (top, bottom) {
+            (Some(_), _) => ('▀', color(top), color(bottom)),
+            (None, Some(_)) => ('▄', color(bottom), blank),
+            (None, None) => (' ', blank, blank),
+        };
+        p.put(crate::app::st(fg, bg), ch, 1);
+    }
+}
+
+/// Whether `path` is an image, as lyst recognizes one. Only a regular file
+/// is looked at: opening a named pipe (`lyst <(cmd)`) again would wait for
+/// a writer forever.
+pub fn is_image(path: &Path) -> bool {
+    use crate::data::{Kind, media::What};
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    crate::archive::Origin::file(path)
+        .ok()
+        .and_then(|o| crate::data::detect(&o))
+        .is_some_and(|k| matches!(k, Kind::Media(m) if m.what == What::Image))
 }
 
 /// Whether the terminal says it shows 24-bit color (most do, but only some
@@ -136,5 +202,6 @@ mod tests {
         let p = load(&path, 40, 10).unwrap();
         assert!(!p.rows.is_empty() && p.rows.len() <= 10 && p.rows[0].len() <= 40);
         assert!(load(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/people.csv").as_path(), 40, 10).is_err());
+        assert!(is_image(&path) && !is_image(Path::new(env!("CARGO_MANIFEST_DIR"))));
     }
 }

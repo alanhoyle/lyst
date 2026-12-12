@@ -299,8 +299,9 @@ fn decompressed(
     let head = origin.reader().map(|mut r| crate::data::read_up_to(&mut r, 64)).unwrap_or_default();
     let Some(codec) = compress::detect(&head) else { return Ok(None) };
     let o = origin.clone();
+    let limit = crate::job::limits().decompress;
     let unpacked = crate::preprocess::with_progress("Decompressing", name, move |cancel| {
-        compress::unpack(&o, codec, compress::MAX_OUTPUT, cancel)
+        compress::unpack(&o, codec, limit, cancel)
     })?;
     let u = match unpacked {
         Ok(u) => u,
@@ -417,6 +418,42 @@ fn load_file(p: &Path) -> io::Result<Document> {
         }
         None => Document::open(p),
     }
+}
+
+/// The regular file at `p` for a preview: as `Source::load` shows it, within
+/// the limits of the background job it's loaded in, but only the first
+/// `max` bytes of a file shown as it is (memory-mapped, so a huge file isn't
+/// read or indexed). A note says when it's cut short.
+pub fn load_head(p: &Path, max: u64) -> io::Result<Document> {
+    let name = p.display().to_string();
+    let mut note = None;
+    if let Ok(origin) = crate::archive::Origin::file(p)
+        && let Some(d) = special(&name, &origin, Some(p), &mut note)?
+    {
+        return Ok(d);
+    }
+    let len = std::fs::metadata(p)?.len();
+    let mut head = Document::open_range(name.clone(), p, 0, len.min(max))?;
+    let cut = |n: u64| format!("Showing the first {} of {}", crate::compress::size(n), crate::compress::size(len));
+    head.note = note.or_else(|| (len > max).then(|| cut(max)));
+    if crate::table::reads_directly(&name) {
+        return Ok(head);
+    }
+    if let Some((bytes, filter)) = crate::preprocess::file(p)? {
+        // Passed through unchanged, or only colored: the file itself, as in
+        // `load_file`.
+        let plain = if memchr::memchr(0x1b, &bytes).is_some() { encoding::strip_ansi(&bytes) } else { bytes.clone() };
+        if plain.len() as u64 >= len.min(max) && plain.starts_with(head.bytes()) {
+            return Ok(head);
+        }
+        let full = bytes.len() >= crate::job::limits().preprocessed;
+        let mut d = Document::from_bytes(name, bytes).filtered(Some(filter));
+        if full {
+            d.note = Some(format!("Showing the first {} of the preprocessor's output", crate::compress::size(d.len() as u64)));
+        }
+        return Ok(d);
+    }
+    Ok(head)
 }
 
 /// Per-file scroll position.

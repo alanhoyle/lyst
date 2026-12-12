@@ -30,15 +30,21 @@ pub struct Prefs {
     colors: bool,
     /// Show the selected file in a pane beside the list.
     pub preview: bool,
+    /// Run the input preprocessor for previews.
+    preview_preprocess: bool,
 }
 
 impl Prefs {
     pub fn new(wide: bool) -> Self {
-        Prefs { sort: Sort::Name, show_hidden: false, wide, colors: true, preview: false }
+        Prefs { sort: Sort::Name, show_hidden: false, wide, colors: true, preview: false, preview_preprocess: true }
     }
 
     pub fn previewing(self, preview: bool) -> Self {
         Prefs { preview, ..self }
+    }
+
+    pub fn preprocessing_previews(self, preview_preprocess: bool) -> Self {
+        Prefs { preview_preprocess, ..self }
     }
 
     pub fn colored(self, colors: bool) -> Self {
@@ -224,6 +230,10 @@ pub struct Browser {
     preview: bool,
     /// The selected entry's preview, while the pane is shown.
     pane: Option<crate::preview::Preview>,
+    /// Reads previews in the background.
+    loader: crate::preview::Loader,
+    /// Whether the pane says it's loading (to redraw when that changes).
+    said_loading: bool,
     /// The viewer's display settings, for previews; no pane until they're set.
     opts: Option<Options>,
     /// The name prefix being typed after `/`, while jumping.
@@ -271,6 +281,11 @@ impl Browser {
             wide: prefs.wide,
             preview: prefs.preview,
             pane: None,
+            loader: crate::preview::Loader::new(crate::job::Limits {
+                preprocess: prefs.preview_preprocess,
+                ..crate::job::Limits::PREVIEW
+            }),
+            said_loading: false,
             opts: None,
             jump: None,
             usage: None,
@@ -361,10 +376,11 @@ impl Browser {
 
     /// Re-reads the directory, keeping the selection on the same name.
     pub fn refresh(&mut self) {
+        self.pane = None;
+        self.loader.cancel();
         if self.find.is_some() {
             return self.update_find(true);
         }
-        self.pane = None;
         let name = self.entries.get(self.sel).map(|e| e.name.clone());
         if let Err(e) = self.load() {
             self.error(format!("{}: {e}", self.dir.display()));
@@ -435,6 +451,7 @@ impl Browser {
             wide: self.wide,
             colors: self.colors.is_some(),
             preview: self.preview,
+            preview_preprocess: self.loader.preprocesses(),
         }
     }
 
@@ -860,6 +877,9 @@ impl Browser {
     /// Called when idle; true if the screen needs redrawing for disk usage
     /// progress or its final total.
     pub fn tick(&mut self) -> bool {
+        if self.poll_preview() {
+            return true;
+        }
         if let Some(f) = &self.find
             && f.walking
             && (f.walk.count() != f.seen || f.walk.done())
@@ -1026,6 +1046,7 @@ impl Browser {
             self.draw_pane(out, x, w)?;
         } else {
             self.pane = None;
+            self.loader.cancel();
         }
         if let Some(g) = &self.goto {
             self.draw_suggestions(out, g)?;
@@ -1042,6 +1063,40 @@ impl Browser {
             (false, true) => self.theme.dir,
             (false, false) => self.theme.text,
         }
+    }
+
+    /// Where a preview's contents go in the pane `w` columns wide from
+    /// column `x`, beside a list of `rows` rows: under the title row, from
+    /// a column in, under the title's name.
+    fn content_area(x: usize, w: usize, rows: usize) -> (usize, usize, usize, usize) {
+        (x + 1, 2, w.saturating_sub(1).max(1), rows.saturating_sub(1).max(1))
+    }
+
+    /// Whether a preview is being waited for, so the caller checks back soon.
+    pub fn waiting(&self) -> bool {
+        self.pane_area().is_some() && self.loader.asked().is_some()
+    }
+
+    /// Takes the preview asked for once it's read. True if the pane
+    /// changed: it arrived, or it's time to say it's loading.
+    fn poll_preview(&mut self) -> bool {
+        let Some((x, w)) = self.pane_area() else { return false };
+        let rows = self.rows();
+        let area = Self::content_area(x, w, rows);
+        if let Some((path, loaded)) = self.loader.poll(self.show_hidden, area.3) {
+            let selected = self.entries.get(self.sel).is_some_and(|e| e.path == path);
+            if let (true, Some(opts)) = (selected, &self.opts) {
+                self.pane = Some(crate::preview::Preview::new(path, loaded, opts, area));
+                return true;
+            }
+            return false;
+        }
+        let late = self.loader.waited().is_some_and(|t| t >= crate::preview::SAY_LOADING);
+        if late != self.said_loading {
+            self.said_loading = late;
+            return true;
+        }
+        false
     }
 
     /// The divider and the preview pane, `w` columns from column `x`: a
@@ -1062,20 +1117,38 @@ impl Browser {
             return Ok(());
         };
         let path = e.path.clone();
-        // The contents start a column in, under the title's name.
-        let area = (x + 1, 2, w.saturating_sub(1).max(1), rows.saturating_sub(1).max(1));
-        if !self.pane.as_ref().is_some_and(|p| p.is_current(&path)) {
-            let Some(opts) = &self.opts else { return Ok(()) };
-            self.pane = Some(crate::preview::load(&path, opts, self.show_hidden, area));
+        let area = Self::content_area(x, w, rows);
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let mut title = Painter::new_at(x, w);
+        title.text(Style { bold: true, ..self.theme.text }, &format!(" {name}"));
+        if !self.pane.as_ref().is_some_and(|p| p.path == path) {
+            // Not read yet: ask for it (the loader starts once the
+            // selection settles) and show the name meanwhile.
+            self.pane = None;
+            self.loader.request(&path);
+            let waited = self.loader.waited().unwrap_or_default();
+            let status = if self.loader.stuck() {
+                "  busy: earlier previews are still being read"
+            } else if waited >= crate::preview::SAY_LOADING {
+                "  loading…"
+            } else {
+                ""
+            };
+            title.text(self.theme.hint, status);
+            title.finish(out, 1, self.theme.text)?;
+            for y in 2..=rows {
+                Painter::new_at(x, w).finish(out, y, self.theme.text)?;
+            }
+            return Ok(());
         }
         let Some(pane) = &mut self.pane else { return Ok(()) };
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let mut p = Painter::new_at(x, w);
-        p.text(Style { bold: true, ..self.theme.text }, &format!(" {name}"));
         if !pane.about.is_empty() {
-            p.text(self.theme.gutter, &format!("  {}", pane.about));
+            title.text(self.theme.gutter, &format!("  {}", pane.about));
         }
-        p.finish(out, 1, self.theme.text)?;
+        if let Some(n) = &pane.note {
+            title.text(self.theme.hint, &format!("  · {n}"));
+        }
+        title.finish(out, 1, self.theme.text)?;
         if rows < 2 {
             return Ok(());
         }
@@ -1697,12 +1770,42 @@ mod tests {
     }
 
     /// The screen as plain text, escape sequences removed.
-    /// The browser's frame on its `w` × `h` screen.
+    /// The browser's frame on its `w` × `h` screen, once the preview, if
+    /// any, has been read.
     fn frame(b: &mut Browser, w: u16, h: u16) -> vt100::Parser {
         b.resize(w, h);
         let mut out = Vec::new();
         b.draw(&mut out).unwrap();
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while b.waiting() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(5));
+            b.tick();
+        }
+        out.clear();
+        b.draw(&mut out).unwrap();
         crate::app::render(&out, w, h)
+    }
+
+    #[test]
+    fn the_pane_shows_the_name_while_the_preview_is_read() {
+        let dir = fixture("preview-wait");
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        b.resize(120, 12);
+        let mut out = Vec::new();
+        b.draw(&mut out).unwrap();
+        // Asked for, not read yet: the name, nothing else.
+        assert!(b.waiting());
+        let s = crate::app::render(&out, 120, 12);
+        assert_eq!(s.screen().contents_between(1, 61, 1, 120).trim_end(), " Zeta");
+        // Once read, it shows.
+        let s = frame(&mut b, 120, 12);
+        assert!(!b.waiting());
+        assert_eq!(s.screen().contents_between(1, 61, 1, 120).trim_end(), " Zeta  0 entries");
+        // F5 rereads it.
+        b.refresh();
+        assert!(b.pane.is_none());
+        assert_eq!(frame(&mut b, 120, 12).screen().contents_between(1, 61, 1, 120).trim_end(), " Zeta  0 entries");
     }
 
     #[test]

@@ -38,6 +38,10 @@ pub fn set_feedback(f: Feedback) {
 }
 
 fn feedback() -> Feedback {
+    // A background load (a preview) leaves the screen and keyboard alone.
+    if crate::job::current().is_some() {
+        return Feedback::None;
+    }
     match FEEDBACK.load(Ordering::Relaxed) {
         1 => Feedback::Stderr,
         2 => Feedback::Screen,
@@ -85,7 +89,7 @@ fn global() -> Option<&'static Preprocessor> {
 /// Filters a file. Returns the replacement contents and a label, or `None`
 /// to show the original file. Fails only if the user canceled.
 pub fn file(path: &Path) -> io::Result<Option<(Vec<u8>, String)>> {
-    let Some(p) = global() else { return Ok(None) };
+    let Some(p) = global().filter(|_| crate::job::limits().preprocess) else { return Ok(None) };
     match p.run_file(path) {
         Ok(out) => Ok(out.map(|b| (b, p.label.clone()))),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
@@ -167,7 +171,10 @@ impl Preprocessor {
 
 /// Runs `cmd`, collecting stdout. If it takes a while, shows a spinner
 /// (see [`Feedback`]); on screen, Esc or Ctrl-C kills it and returns
-/// an `Interrupted` error.
+/// an `Interrupted` error, as canceling a background job does. Within the
+/// job's limits: past the time allowed it's killed with a `TimedOut`
+/// error, and past the output allowed the rest isn't read (the command
+/// then stops, its output going nowhere).
 fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::Result<(ExitStatus, Vec<u8>)> {
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -188,24 +195,33 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
         }
         _ => None,
     };
+    let job = crate::job::current();
+    let limits = crate::job::limits();
     let mut out = child.stdout.take().expect("stdout is piped");
+    let cap = u64::try_from(limits.preprocessed).unwrap_or(u64::MAX);
     let reader = std::thread::spawn(move || {
         let mut v = Vec::new();
-        let _ = out.read_to_end(&mut v);
+        let _ = (&mut out).take(cap).read_to_end(&mut v);
         v
     });
 
     let start = Instant::now();
     let mut progress = Progress { frame: 0, shown: false };
+    let wait = if job.is_some() { Duration::from_millis(20) } else { Duration::from_millis(100) };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
         let elapsed = start.elapsed();
+        if limits.preprocess_time.is_some_and(|t| elapsed > t) {
+            kill_tree(&mut child);
+            let _ = reader.join();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{label} took too long")));
+        }
         if elapsed >= SHOW_AFTER {
             progress.show(label, name, elapsed);
         }
-        if wait_for_cancel(Duration::from_millis(100)) {
+        if wait_for_cancel(wait) || job.as_ref().is_some_and(crate::job::Job::canceled) {
             kill_tree(&mut child);
             let _ = reader.join();
             progress.clear();
@@ -231,10 +247,18 @@ pub fn with_progress<T: Send + 'static>(
 ) -> io::Result<T> {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&cancel);
-    let handle = std::thread::spawn(move || work(&flag));
+    // The work is part of the same background job, if any: its limits apply.
+    let job = crate::job::current();
+    let carried = job.clone();
+    let handle = std::thread::spawn(move || crate::job::enter(carried, || work(&flag)));
     let start = Instant::now();
     let mut progress = Progress { frame: 0, shown: false };
     while !handle.is_finished() {
+        if job.as_ref().is_some_and(crate::job::Job::canceled) {
+            // The work stops at its next read, or is left to finish alone.
+            cancel.store(true, Ordering::Relaxed);
+            return Err(crate::archive::canceled());
+        }
         let elapsed = start.elapsed();
         if elapsed < SHOW_AFTER {
             // Too soon for a spinner: leave keys typed ahead for afterwards.
@@ -393,6 +417,63 @@ fn quote(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn background_jobs_never_show_progress_or_read_keys() {
+        use crate::job::{Job, Limits};
+        // Screen feedback reads the keyboard; Stderr stands in for it here,
+        // since tests have no terminal and run in parallel.
+        set_feedback(Feedback::Stderr);
+        let seen = feedback();
+        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let in_job = crate::job::run(job, feedback);
+        // Work started from a job (with_progress's thread) is part of it too.
+        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let nested = crate::job::run(job, || with_progress("t", "t", |_| feedback()).unwrap());
+        set_feedback(Feedback::None);
+        assert!(seen == Feedback::Stderr && in_job == Feedback::None && nested == Feedback::None);
+    }
+
+    #[test]
+    fn a_canceled_job_stops_waiting_for_work() {
+        use crate::job::{Job, Limits};
+        let job = Job { cancel: Arc::new(AtomicBool::new(true)), limits: Limits::PREVIEW };
+        let start = Instant::now();
+        let r = crate::job::run(job, || with_progress("t", "t", |_| std::thread::sleep(Duration::from_secs(3))));
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_job_stops_or_times_out_its_command() {
+        use crate::job::{Job, Limits};
+        let job = |limits| Job { cancel: Arc::new(AtomicBool::new(false)), limits };
+        // Canceled.
+        let j = job(Limits::PREVIEW);
+        let flag = j.cancel.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        let r = crate::job::run(j, || run(shell("sleep 5; echo done"), None, "sleep", "x"));
+        t.join().unwrap();
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+
+        // Timed out.
+        let j = job(Limits { preprocess_time: Some(Duration::from_millis(200)), ..Limits::PREVIEW });
+        let r = crate::job::run(j, || run(shell("sleep 5; echo done"), None, "sleep", "x"));
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        // Output past the limit isn't read, and the command stops.
+        let j = job(Limits { preprocessed: 1000, ..Limits::PREVIEW });
+        let start = Instant::now();
+        let (_, out) = crate::job::run(j, || run(shell("yes"), None, "yes", "x")).unwrap();
+        assert_eq!(out.len(), 1000);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
     use super::*;
 
     #[test]

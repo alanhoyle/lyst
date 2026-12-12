@@ -10,6 +10,7 @@ mod filecolors;
 mod findfiles;
 mod goto;
 mod highlight;
+mod job;
 mod history;
 #[cfg(unix)]
 mod owners;
@@ -46,7 +47,7 @@ Settings: options are also read from a settings file, one per line, before the c
 `config` in $LYST_CONFIG_DIR, else $XDG_CONFIG_HOME/lyst, else ~/.config/lyst. Ctrl-S or Alt-C\n\
 in lyst saves the current settings there. Each on/off option has an opposite to override it:\n\
 --no-wrap, --no-numbers, --no-hex, --no-regex, --highlight, --ansi, --mouse, --no-classic,\n\
---no-wide, --no-preview, --no-hidden, --preprocess, --ls-colors."
+--no-wide, --no-preview, --preview-preprocess, --no-hidden, --preprocess, --ls-colors."
 )]
 struct Cli {
     /// Files to view, or a directory to browse (default: browse the current directory)
@@ -128,6 +129,11 @@ struct Cli {
     preview: bool,
     #[arg(long, hide = true, overrides_with = "preview")]
     no_preview: bool,
+    /// Don't run the input preprocessor (LESSOPEN) for the file browser's preview
+    #[arg(long, overrides_with = "preview_preprocess")]
+    no_preview_preprocess: bool,
+    #[arg(long, hide = true, overrides_with = "no_preview_preprocess")]
+    preview_preprocess: bool,
     /// Don't color the file browser's names by file type (LS_COLORS or LSCOLORS, as ls does)
     #[arg(long, overrides_with = "ls_colors")]
     no_ls_colors: bool,
@@ -240,7 +246,8 @@ fn main() -> ExitCode {
         ansi: !cli.no_ansi,
     };
 
-    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).hidden(cli.hidden).colored(!cli.no_ls_colors).previewing(cli.preview);
+    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).hidden(cli.hidden).colored(!cli.no_ls_colors).previewing(cli.preview)
+        .preprocessing_previews(!cli.no_preview_preprocess);
     if let Some(dir) = browse_dir {
         if !io::stdout().is_terminal() {
             eprintln!("lyst: the file browser needs a terminal");
@@ -343,7 +350,8 @@ fn run(app: &mut Ui) -> io::Result<()> {
             app.draw(&mut out)?;
             dirty = false;
         }
-        if event::poll(Duration::from_millis(250))? {
+        let wait = if app.waiting() { 20 } else { 250 };
+        if event::poll(Duration::from_millis(wait))? {
             let ev = event::read()?;
             if let Some(f) = &mut log {
                 let _ = writeln!(f, "{ev:?}");

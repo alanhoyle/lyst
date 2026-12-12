@@ -7,7 +7,9 @@
 //! usual, inside BGZF compression. Records are converted from the start
 //! until the text reaches `MAX_TEXT`; the rest of the file isn't read.
 
-use super::{Kind, MAX_TEXT, Table};
+use super::{Kind, Table};
+#[cfg(test)]
+use super::MAX_TEXT;
 use crate::archive::{Cancelable, Contents, Origin};
 use noodles::sam::alignment::io::Write as _;
 use noodles::vcf::variant::io::Write as _;
@@ -115,7 +117,7 @@ impl Ending {
     /// Counts a converted record: whether there's room for another.
     fn wrote(&mut self, text_len: usize) -> bool {
         self.records += 1;
-        self.cut = text_len > MAX_TEXT;
+        self.cut = text_len > crate::job::limits().text;
         !self.cut
     }
 }

@@ -373,6 +373,17 @@ struct Listing {
 }
 
 impl Listing {
+    /// Whether the listing has as many entries as it may (a preview lists
+    /// the first few), noting so once it has.
+    fn full(&mut self) -> bool {
+        let max = crate::job::limits().entries;
+        if self.entries.len() < max {
+            return false;
+        }
+        self.notes.push(format!("Listing only the first {max} entries"));
+        true
+    }
+
     fn row(&mut self, fields: &[&[u8]], entry: Entry) {
         for (i, f) in fields.iter().enumerate() {
             if i > 0 {
@@ -435,6 +446,9 @@ fn list_zip<R: Read + Seek>(reader: R, out: &mut Listing) -> io::Result<()> {
     out.packed = Some(0);
     let mut zip = zip::ZipArchive::new(reader).map_err(zip_error)?;
     for i in 0..zip.len() {
+        if out.full() {
+            break;
+        }
         // by_index_raw reads the entry's headers without decompressing it.
         let f = zip.by_index_raw(i).map_err(zip_error)?;
         let name = match f.name() {
@@ -466,6 +480,9 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
 fn list_tar<R: Read>(entries: tar::Entries<'_, R>, seekable: bool, out: &mut Listing) -> io::Result<()> {
     out.header = "Mode\tOwner\tSize\tModified\tName";
     for (seq, entry) in entries.enumerate() {
+        if out.full() {
+            break;
+        }
         let e = entry?;
         let h = e.header();
         let t = h.entry_type();

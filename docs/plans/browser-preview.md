@@ -1,6 +1,6 @@
 # Plan: a preview pane in the file browser
 
-Status: **phase 1 done** (December 2026); phases 2 to 4 not started.
+Status: **phases 1 and 2 done** (December 2026); phases 3 and 4 not started.
 
 ## Problem
 
@@ -205,6 +205,22 @@ file. Loading is a background job, like `U` and `F`:
 2. **The background loader.** Per-thread feedback, debounce, cancellation,
    `load_preview` with limits, then compressed files, tables, archives, data
    files, media and preprocessors, in that order.
+
+   **As built:** `src/job.rs` gives a background thread its cancel flag and
+   limits (`Limits::PREVIEW`: 4 MB decompressed, 1 MB of converted text,
+   1,000 archive entries, 4 MB and 5 seconds of preprocessor output). In a
+   job, `preprocess::feedback` is `None`, so nothing draws a spinner or reads
+   the keyboard, and `with_progress` carries the job to the thread it
+   starts. Canceling kills a running preprocessor. `preview::Loader` starts
+   a read 80 ms after the selection stops, on a thread of its own, keeps at
+   most 3 running (canceled ones included) and says `busy` past that. The
+   browser builds the `App` from the `Document` read, on the UI thread, and
+   the event loop polls every 20 ms while a preview is pending.
+   `app::load_head` is `Source::load` for previews: `special` (data files,
+   archives, decompression) within the job's limits, then the first 1 MB,
+   then the preprocessor, whose output is used unless it's the file itself.
+   Spreadsheets, NumPy and R files over 50 MB are described, not read.
+   Previews no longer `stat` the file on every frame; F5 rereads them.
 3. **Polish.** The cache, handing the document to the viewer on Enter,
    scrolling the preview, the mouse, the `--preview*` options and saving
    them in settings.

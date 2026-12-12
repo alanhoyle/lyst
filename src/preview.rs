@@ -1,74 +1,109 @@
 //! The file browser's preview pane: what the selected entry holds, shown
 //! beside the list.
 //!
-//! Everything here runs on the UI thread as the selection moves, so it only
-//! does what's quick whatever the file: it reads the start of a regular
-//! file, memory-mapped, and never opens pipes or devices. Files lyst shows
-//! by converting them (compressed files, archives, data and media files)
-//! are described rather than converted; Enter shows them as usual.
+//! A preview is read on a thread of its own ([`Loader`]), so moving
+//! through the list never waits on a file: a slow preprocessor, a big
+//! compressed file or a hung network mount. It starts once the selection
+//! has stayed put for a moment, stops when the selection moves on, and
+//! reads within [`Limits::PREVIEW`]: the start of a plain file
+//! (memory-mapped), the first few MB of a compressed file, the first
+//! thousand entries of an archive. Pipes and devices are never opened.
+//! The view itself is built on the UI thread from what was read.
 
 use crate::app::{App, Options};
 use crate::doc::Document;
+use crate::job::{Job, Limits};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
-/// The most of a file a preview reads.
+/// The most of a plain file a preview reads.
 pub const MAX_BYTES: u64 = 1 << 20;
 
 /// The most directory entries a preview reads.
 const MAX_ENTRIES: usize = 10_000;
 
+/// Data files that are read whole to be converted (spreadsheets, NumPy and
+/// R files) are previewed only up to this size.
+const MAX_WHOLE: u64 = 50 << 20;
+
+/// How long the selection stays put before its preview is read, so holding
+/// an arrow key doesn't start a read for every file passed.
+const SETTLE: Duration = Duration::from_millis(80);
+
+/// When the pane says it's loading, rather than flashing that for quick
+/// loads.
+pub const SAY_LOADING: Duration = Duration::from_millis(300);
+
+/// The most preview threads at once. One that doesn't notice it was
+/// canceled (a reader stuck in a damaged file, a hung mount) is left to
+/// finish alone; past this many, no more are started until some finish.
+const MAX_THREADS: usize = 3;
+
+/// What a preview thread read.
+pub enum Loaded {
+    /// A document to view, and the file's size.
+    Doc(Box<Document>, String),
+    /// A description: what the title says after the name, and lines.
+    Lines(String, Vec<String>),
+}
+
 pub enum Content {
     /// The file as the viewer shows it.
     View(Box<App>),
-    /// A description, one line per row; the first is a heading.
+    /// A description, one line per row.
     Lines(Vec<String>),
 }
 
 pub struct Preview {
     pub path: PathBuf,
-    /// The file's size and modification time when it was read, to notice
-    /// when it changes.
-    stamp: Option<(u64, Option<SystemTime>)>,
     /// What the pane's title says after the name.
     pub about: String,
+    /// Why it isn't all there (cut short for the preview, or damaged).
+    pub note: Option<String>,
     pub content: Content,
 }
 
 impl Preview {
-    /// Whether this is still a preview of `path` as it is now.
-    pub fn is_current(&self, path: &Path) -> bool {
-        self.path == path && self.stamp == stamp(path)
+    /// The preview of what was read from `path`, laid out for the `w` × `h`
+    /// area at column `x`, row `y`.
+    pub fn new(path: PathBuf, loaded: Loaded, opts: &Options, (x, y, w, h): (usize, usize, usize, usize)) -> Preview {
+        match loaded {
+            Loaded::Doc(doc, size) => {
+                let note = doc.note.clone();
+                let app = App::preview(*doc, opts.clone(), x, y, w, h);
+                let mut about = app.view_labels().join("  ");
+                if !about.is_empty() {
+                    about.push_str("  ");
+                }
+                about.push_str(&size);
+                Preview { path, about, note, content: Content::View(Box::new(app)) }
+            }
+            Loaded::Lines(about, lines) => Preview { path, about, note: None, content: Content::Lines(lines) },
+        }
     }
 }
 
-fn stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
-    fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
-}
-
-/// The preview of `path`, laid out for the `w` × `h` area at column `x`,
-/// row `y`. `hidden` says whether a directory's dotfiles are listed.
-pub fn load(path: &Path, opts: &Options, hidden: bool, (x, y, w, h): (usize, usize, usize, usize)) -> Preview {
-    let lines = |about: String, lines: Vec<String>| Preview {
-        path: path.to_owned(),
-        stamp: stamp(path),
-        about,
-        content: Content::Lines(lines),
-    };
+/// Reads what the preview of `path` shows, within this thread's job's
+/// limits. `hidden` says whether a directory's dotfiles are listed, and
+/// `rows` how many of its names are wanted.
+pub fn read(path: &Path, hidden: bool, rows: usize) -> Loaded {
+    let lines = |about: String, lines: Vec<String>| Loaded::Lines(about, lines);
     let meta = match fs::metadata(path) {
         Ok(m) => m,
-        Err(e) => return lines(String::new(), vec![format!("Can't read it: {}", e)]),
+        Err(e) => return lines(String::new(), vec![format!("Can't read it: {e}")]),
     };
     if meta.is_dir() {
-        return match list_dir(path, hidden, h) {
+        return match list_dir(path, hidden, rows) {
             Ok((count, more, names)) => {
                 let plus = if more { "+" } else { "" };
                 let about = format!("{count}{plus} {}", if count == 1 && !more { "entry" } else { "entries" });
                 lines(about, names)
             }
-            Err(e) => lines(String::new(), vec![format!("Can't list it: {}", e)]),
+            Err(e) => lines(String::new(), vec![format!("Can't list it: {e}")]),
         };
     }
     if !meta.is_file() {
@@ -76,46 +111,136 @@ pub fn load(path: &Path, opts: &Options, hidden: bool, (x, y, w, h): (usize, usi
         return lines(String::new(), vec![special_kind(&meta).into(), String::new(), "Enter reads it".into()]);
     }
     let size = crate::compress::size(meta.len());
-    if let Some(kind) = converted_kind(path) {
-        return lines(size, vec![kind, String::new(), "Enter to view it".into()]);
+    if meta.len() > MAX_WHOLE
+        && let Some(kind) = read_whole(path)
+    {
+        let text = format!("{kind}: too large to preview");
+        return lines(size, vec![text, String::new(), "Enter to view it".into()]);
     }
-    let len = meta.len().min(MAX_BYTES);
-    match Document::open_range(path.display().to_string(), path, 0, len) {
-        Ok(doc) => {
-            let app = App::preview(doc, opts.clone(), x, y, w, h);
-            let mut about = app.view_labels().join("  ");
-            about.push_str(&format!("  {size}"));
-            if meta.len() > len {
-                about.push_str(&format!("  (first {})", crate::compress::size(len)));
-            }
-            Preview { path: path.to_owned(), stamp: stamp(path), about: about.trim_start().to_string(), content: Content::View(Box::new(app)) }
-        }
-        Err(e) => lines(size, vec![format!("Can't read it: {}", e)]),
+    match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES)) {
+        Ok(doc) => Loaded::Doc(Box::new(doc), size),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => lines(size, vec!["Canceled".into()]),
+        Err(e) => lines(size, vec![format!("Can't read it: {e}")]),
     }
 }
 
-/// What lyst converts the file at `path` to show it, if anything, judged
-/// from its first bytes as `Source::load` judges it.
-fn converted_kind(path: &Path) -> Option<String> {
-    use crate::archive::{Kind, Origin};
-    let origin = Origin::file(path).ok()?;
-    if let Some(k) = crate::data::detect(&origin) {
-        return Some(match k {
-            crate::data::Kind::Media(m) => format!("{} file: shown as its metadata", m.label),
-            crate::data::Kind::Bam | crate::data::Kind::Bcf => {
-                let text = if k == crate::data::Kind::Bam { "SAM" } else { "VCF" };
-                format!("{} file: shown as {text} text", Kind::Data(k).label())
+/// The kind of data file `path` is, if lyst reads it whole to show it.
+fn read_whole(path: &Path) -> Option<&'static str> {
+    use crate::data::Kind;
+    let origin = crate::archive::Origin::file(path).ok()?;
+    match crate::data::detect(&origin)? {
+        k @ (Kind::Book(_) | Kind::Npy | Kind::Npz | Kind::R) => Some(crate::archive::Kind::Data(k).label()),
+        _ => None,
+    }
+}
+
+/// Reads previews on threads of their own, one wanted at a time.
+pub struct Loader {
+    limits: Limits,
+    /// The path asked for, and when, until its preview arrives.
+    asked: Option<(PathBuf, Instant)>,
+    running: Option<Running>,
+    /// Preview threads still running, canceled ones included.
+    threads: Arc<AtomicUsize>,
+    /// Previews started, for tests.
+    started: usize,
+}
+
+struct Running {
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Loaded>,
+}
+
+impl Loader {
+    pub fn new(limits: Limits) -> Loader {
+        Loader { limits, asked: None, running: None, threads: Arc::new(AtomicUsize::new(0)), started: 0 }
+    }
+
+    /// Asks for `path`'s preview, dropping any other asked for.
+    pub fn request(&mut self, path: &Path) {
+        if self.asked.as_ref().is_some_and(|(p, _)| p == path) {
+            return;
+        }
+        self.cancel();
+        self.asked = Some((path.to_owned(), Instant::now()));
+    }
+
+    /// Drops the preview asked for, stopping its thread.
+    pub fn cancel(&mut self) {
+        if let Some(r) = self.running.take() {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
+        self.asked = None;
+    }
+
+    /// Whether previews run the input preprocessor.
+    pub fn preprocesses(&self) -> bool {
+        self.limits.preprocess
+    }
+
+    /// The path whose preview is being waited for.
+    pub fn asked(&self) -> Option<&Path> {
+        self.asked.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// How long ago the preview being waited for was asked for.
+    pub fn waited(&self) -> Option<Duration> {
+        self.asked.as_ref().map(|(_, t)| t.elapsed())
+    }
+
+    /// Whether the preview waits because too many earlier ones are still
+    /// running.
+    pub fn stuck(&self) -> bool {
+        self.running.is_none()
+            && self.waited().is_some_and(|w| w >= SETTLE)
+            && self.threads.load(Ordering::Relaxed) >= MAX_THREADS
+    }
+
+    /// Starts the read once the selection has settled, and returns the
+    /// preview asked for once it's read.
+    pub fn poll(&mut self, hidden: bool, rows: usize) -> Option<(PathBuf, Loaded)> {
+        let (path, asked) = self.asked.clone()?;
+        if let Some(r) = &self.running {
+            let loaded = match r.rx.try_recv() {
+                Ok(l) => l,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Loaded::Lines(String::new(), vec!["The preview failed".into()])
+                }
+            };
+            self.running = None;
+            self.asked = None;
+            return Some((path, loaded));
+        }
+        if asked.elapsed() >= SETTLE && self.threads.load(Ordering::Relaxed) < MAX_THREADS {
+            self.start(path, hidden, rows);
+        }
+        None
+    }
+
+    fn start(&mut self, path: PathBuf, hidden: bool, rows: usize) {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = Job { cancel: cancel.clone(), limits: self.limits };
+        let threads = self.threads.clone();
+        threads.fetch_add(1, Ordering::Relaxed);
+        self.started += 1;
+        let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
+            struct Done(Arc<AtomicUsize>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::Relaxed);
+                }
             }
-            crate::data::Kind::Npy => "NumPy array: shown as a table".into(),
-            _ => Kind::Data(k).describe(),
+            let _done = Done(threads);
+            let loaded = crate::job::run(job, || read(&path, hidden, rows));
+            let _ = tx.send(loaded);
         });
+        if spawned.is_err() {
+            self.threads.fetch_sub(1, Ordering::Relaxed);
+        }
+        self.running = Some(Running { cancel, rx });
     }
-    if let Some(k) = crate::archive::detect(&origin) {
-        return Some(k.describe());
-    }
-    let mut r = origin.reader().ok()?;
-    let head = crate::data::read_up_to(&mut r, 64);
-    crate::compress::detect(&head).map(|c| format!("{}-compressed file: shown decompressed", c.label()))
 }
 
 /// The number of entries in `dir` (up to `MAX_ENTRIES`, and whether there
@@ -161,9 +286,11 @@ fn special_kind(_: &fs::Metadata) -> &'static str {
     "Not a regular file"
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::Job;
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lyst-preview-{tag}-{}", std::process::id()));
@@ -172,15 +299,26 @@ mod tests {
         d
     }
 
+    /// What `read` gives for `path` in a preview's job, `rows` rows high.
+    fn read_rows(path: &Path, hidden: bool, rows: usize) -> Preview {
+        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let loaded = crate::job::run(job, || read(path, hidden, rows));
+        Preview::new(path.to_owned(), loaded, &crate::app::test_options(), (0, 0, 40, rows))
+    }
+
     fn preview(path: &Path) -> Preview {
-        load(path, &crate::app::test_options(), false, (0, 0, 40, 10))
+        read_rows(path, false, 10)
     }
 
     fn lines(p: &Preview) -> &[String] {
         match &p.content {
             Content::Lines(l) => l,
-            Content::View(_) => panic!("expected a description"),
+            Content::View(_) => panic!("expected a description, got a view: {}", p.about),
         }
+    }
+
+    fn viewed(p: &Preview) -> bool {
+        matches!(p.content, Content::View(_))
     }
 
     #[test]
@@ -188,32 +326,71 @@ mod tests {
         let d = scratch("text");
         fs::write(d.join("t.csv"), "a,b\n1,2\n").unwrap();
         let p = preview(&d.join("t.csv"));
-        assert!(matches!(p.content, Content::View(_)));
-        assert_eq!(p.about, "CSV  8 bytes");
+        assert!(viewed(&p));
+        assert_eq!((p.about.as_str(), &p.note), ("CSV  8 bytes", &None));
 
         let big: String = (0..300_000).map(|i| format!("{i}\n")).collect();
         fs::write(d.join("big.txt"), &big).unwrap();
         let p = preview(&d.join("big.txt"));
-        assert!(p.about.ends_with("(first 1.0M)"), "{}", p.about);
-        assert!(p.is_current(&d.join("big.txt")));
-        fs::write(d.join("big.txt"), "changed\n").unwrap();
-        assert!(!p.is_current(&d.join("big.txt")));
-        assert!(!p.is_current(&d.join("t.csv")));
+        assert_eq!(p.about, "1.9M");
+        assert_eq!(p.note.as_deref(), Some("Showing the first 1.0M of 1.9M"));
     }
 
     #[test]
-    fn converted_files_are_described() {
+    fn converted_files_are_shown_within_the_preview_limits() {
         use std::io::Write;
         let d = scratch("converted");
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(b"hello\n").unwrap();
-        fs::write(d.join("t.txt.gz"), gz.finish().unwrap()).unwrap();
-        assert_eq!(lines(&preview(&d.join("t.txt.gz")))[0], "gzip-compressed file: shown decompressed");
+        let gz = |text: &[u8]| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(text).unwrap();
+            e.finish().unwrap()
+        };
+        fs::write(d.join("t.csv.gz"), gz(b"a,b\n1,2\n")).unwrap();
+        let p = preview(&d.join("t.csv.gz"));
+        assert!(viewed(&p));
+        assert!(p.about.starts_with("gzip  CSV"), "{}", p.about);
+
+        // Decompressed only as far as a preview needs.
+        let big: Vec<u8> = (0..2_000_000).flat_map(|i: u32| format!("{i}\n").into_bytes()).collect();
+        fs::write(d.join("big.txt.gz"), gz(&big)).unwrap();
+        let p = preview(&d.join("big.txt.gz"));
+        assert!(p.note.as_deref().unwrap().starts_with("Showing the first 4.0M of the decompressed file"), "{:?}", p.note);
 
         let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
-        assert_eq!(lines(&preview(&samples.join("reads.bam")))[0], "BAM file: shown as SAM text");
-        assert_eq!(lines(&preview(&samples.join("project.zip")))[0], "zip archive (its contents listed; Enter opens one)");
-        assert_eq!(lines(&preview(&samples.join("photo.jpg")))[0], "JPEG file: shown as its metadata");
+        for (f, about) in [("reads.bam", "BAM"), ("project.zip", "zip"), ("photo.jpg", "JPEG"), ("study.xlsx", "xlsx")] {
+            let p = preview(&samples.join(f));
+            assert!(viewed(&p), "{f}");
+            assert!(p.about.contains(about), "{f}: {}", p.about);
+        }
+    }
+
+    #[test]
+    fn archives_list_their_first_entries_only() {
+        let d = scratch("archive");
+        let mut tar = tar::Builder::new(Vec::new());
+        for i in 0..Limits::PREVIEW.entries + 10 {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_cksum();
+            tar.append_data(&mut h, format!("f{i}"), &[][..]).unwrap();
+        }
+        fs::write(d.join("many.tar"), tar.into_inner().unwrap()).unwrap();
+        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), false, 10)) else { panic!() };
+        let text = String::from_utf8_lossy(doc.bytes()).into_owned();
+        assert!(text.contains("\n# Listing only the first 1000 entries\n"), "{}", &text[..200]);
+        assert!(text.contains("f999\n") && !text.contains("f1000"));
+    }
+
+    #[test]
+    fn big_files_read_whole_are_described() {
+        let d = scratch("whole");
+        let f = fs::File::create(d.join("big.npy")).unwrap();
+        use std::io::Write;
+        (&f).write_all(b"\x93NUMPY").unwrap();
+        f.set_len(MAX_WHOLE + 1).unwrap();
+        let p = preview(&d.join("big.npy"));
+        assert_eq!(lines(&p)[0], "npy: too large to preview");
     }
 
     #[test]
@@ -226,7 +403,7 @@ mod tests {
         let p = preview(&d);
         assert_eq!(p.about, "3 entries");
         assert_eq!(lines(&p), ["zdir/", "A.txt", "b.txt"]);
-        let p = load(&d, &crate::app::test_options(), true, (0, 0, 40, 2));
+        let p = read_rows(&d, true, 2);
         assert_eq!(p.about, "4 entries");
         assert_eq!(lines(&p), ["zdir/", ".hidden"]);
         assert!(lines(&preview(&d.join("missing")))[0].starts_with("Can't read it"));
@@ -240,5 +417,54 @@ mod tests {
         assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         // Opening the pipe would wait for a writer forever.
         assert_eq!(lines(&preview(&fifo)), ["A named pipe", "", "Enter reads it"]);
+    }
+
+    /// Polls `l` until it gives a preview, or panics after a few seconds.
+    fn wait(l: &mut Loader) -> PathBuf {
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < give_up {
+            if let Some((p, _)) = l.poll(false, 10) {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no preview");
+    }
+
+    #[test]
+    fn the_loader_reads_once_the_selection_settles() {
+        let d = scratch("loader");
+        for i in 0..50 {
+            fs::write(d.join(format!("{i}.txt")), "x").unwrap();
+        }
+        let mut l = Loader::new(Limits::PREVIEW);
+        assert!(l.poll(false, 10).is_none());
+        // Passing through 50 files quickly reads only the one stopped on.
+        for i in 0..50 {
+            l.request(&d.join(format!("{i}.txt")));
+            assert!(l.poll(false, 10).is_none());
+        }
+        assert_eq!(l.asked(), Some(d.join("49.txt").as_path()));
+        assert_eq!(wait(&mut l), d.join("49.txt"));
+        assert_eq!(l.started, 1);
+        assert!(l.asked().is_none() && l.waited().is_none());
+
+        // Moving on drops the one being read: only the new one arrives.
+        l.request(&d.join("1.txt"));
+        std::thread::sleep(SETTLE);
+        assert!(l.poll(false, 10).is_none());
+        assert_eq!(l.started, 2);
+        l.request(&d.join("2.txt"));
+        assert_eq!(wait(&mut l), d.join("2.txt"));
+        assert_eq!(l.started, 3);
+
+        // Asking again for the one being waited for doesn't start over.
+        l.request(&d.join("3.txt"));
+        std::thread::sleep(SETTLE);
+        l.request(&d.join("3.txt"));
+        assert_eq!(wait(&mut l), d.join("3.txt"));
+        assert_eq!(l.started, 4);
+        l.cancel();
+        assert!(l.poll(false, 10).is_none());
     }
 }

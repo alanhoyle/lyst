@@ -20,8 +20,9 @@ use std::io::{self, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-/// Most text a table is converted to; longer ones are cut off by rows.
-const MAX_TEXT: usize = 256 << 20;
+/// Most text a table is converted to; longer ones are cut off by rows. A
+/// preview converts less (`job::Limits`).
+pub const MAX_TEXT: usize = 256 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Book {
@@ -211,7 +212,7 @@ pub fn panic_contained() -> bool {
 
 /// Runs a reader, turning a panic in it (calamine has a few on malformed
 /// files) into an error.
-fn contained<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn contained<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let was = CONTAINED.with(|c| c.replace(true));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     CONTAINED.with(|c| c.set(was));
@@ -248,7 +249,7 @@ impl Builder {
 
     /// Adds a row; false once the table is full, when it's cut off.
     pub fn row<S: AsRef<str>>(&mut self, cells: impl IntoIterator<Item = S>) -> bool {
-        if self.text.len() > MAX_TEXT {
+        if self.text.len() > crate::job::limits().text {
             self.cut = true;
             return false;
         }

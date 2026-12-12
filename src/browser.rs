@@ -247,6 +247,8 @@ pub struct Browser {
     cache: std::collections::VecDeque<crate::preview::Preview>,
     /// Whether the pane says it's loading (to redraw when that changes).
     said_loading: bool,
+    /// Whether images are drawn in 24-bit color.
+    truecolor: bool,
     /// The viewer's display settings, for previews; no pane until they're set.
     opts: Option<Options>,
     /// The name prefix being typed after `/`, while jumping.
@@ -299,6 +301,7 @@ impl Browser {
                 ..crate::job::Limits::PREVIEW
             }),
             said_loading: false,
+            truecolor: crate::picture::truecolor(),
             cache: std::collections::VecDeque::new(),
             opts: None,
             jump: None,
@@ -424,8 +427,9 @@ impl Browser {
     }
 
     pub fn resize(&mut self, w: u16, h: u16) {
-        if h as usize != self.height {
-            // Directory previews list as many names as fit.
+        if (w as usize, h as usize) != (self.width, self.height) {
+            // Directory previews list as many names as fit, and pictures
+            // are scaled to the pane.
             self.forget_previews();
         }
         self.width = w as usize;
@@ -1136,7 +1140,7 @@ impl Browser {
         let Some((x, w)) = self.pane_area() else { return false };
         let rows = self.rows();
         let area = Self::content_area(x, w, rows);
-        if let Some((path, loaded)) = self.loader.poll(self.show_hidden, area.3) {
+        if let Some((path, loaded)) = self.loader.poll(self.show_hidden, (area.2, area.3)) {
             let selected = self.entries.get(self.sel).is_some_and(|e| e.path == path);
             if let (true, Some(opts)) = (selected, &self.opts) {
                 let mut p = crate::preview::Preview::new(path, loaded, opts, area);
@@ -1231,6 +1235,32 @@ impl Browser {
                         p.text(style, &format!(" {l}"));
                     }
                     p.finish(out, y + 2, self.theme.text)?;
+                }
+            }
+            crate::preview::Content::Image(picture, table) => {
+                let (truecolor, blank) = (self.truecolor, self.theme.text.bg);
+                let color = |px: crate::picture::Pixel| px.map_or(blank, |c| crate::picture::color(c, truecolor));
+                let used = picture.rows.len() + 1;
+                for y in 0..area.3 {
+                    let mut p = Painter::new_at(area.0, area.2);
+                    if let Some(row) = picture.rows.get(y) {
+                        for &(top, bottom) in row {
+                            // The top pixel in the foreground, the bottom one behind it.
+                            let (ch, fg, bg) = match (top, bottom) {
+                                (Some(_), _) => ('▀', color(top), color(bottom)),
+                                (None, Some(_)) => ('▄', color(bottom), blank),
+                                (None, None) => (' ', blank, blank),
+                            };
+                            p.put(crate::app::st(fg, bg), ch, 1);
+                        }
+                    } else if table.is_some() && y >= used {
+                        break;
+                    }
+                    p.finish(out, area.1 + y, self.theme.text)?;
+                }
+                if let Some(app) = table.as_mut().filter(|_| area.3 > used + 1) {
+                    app.place(area.0, area.1 + used, area.2, area.3 - used);
+                    app.draw_preview(out)?;
                 }
             }
         }
@@ -1915,6 +1945,32 @@ mod tests {
         // F5 forgets them.
         b.refresh();
         assert!(b.cache.is_empty() && b.pane.is_none());
+    }
+
+    #[test]
+    fn images_are_drawn_in_color_with_half_blocks() {
+        let dir = std::env::temp_dir().join(format!("lyst-browser-preview-image-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg"), dir.join("photo.jpg")).unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        b.truecolor = true;
+        let f = frame(&mut b, 120, 24);
+        let s = f.screen();
+        let cell = s.cell(2, 62).unwrap();
+        assert_eq!(cell.contents(), "▀");
+        assert!(matches!(cell.fgcolor(), vt100::Color::Rgb(..)) && matches!(cell.bgcolor(), vt100::Color::Rgb(..)));
+        // 14 rows of picture (two thirds of 21), a blank row, then the table.
+        assert_eq!(s.contents_between(15, 62, 15, 63), "▀");
+        assert!(s.contents_between(16, 61, 16, 120).trim().is_empty());
+        assert!(s.contents_between(17, 62, 17, 120).starts_with("Section"));
+
+        // Without 24-bit color, the 256-color palette.
+        b.truecolor = false;
+        b.forget_previews();
+        let f = frame(&mut b, 120, 24);
+        assert!(matches!(f.screen().cell(2, 62).unwrap().fgcolor(), vt100::Color::Idx(16..=255)));
     }
 
     #[test]

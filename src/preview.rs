@@ -49,6 +49,8 @@ pub enum Loaded {
     Doc(Box<Document>, String),
     /// A description: what the title says after the name, and lines.
     Lines(String, Vec<String>),
+    /// An image: its metadata table, the picture, and the file's size.
+    Image(Box<Document>, crate::picture::Picture, String),
 }
 
 pub enum Content {
@@ -56,6 +58,8 @@ pub enum Content {
     View(Box<App>),
     /// A description, one line per row.
     Lines(Vec<String>),
+    /// An image, with its metadata table under it if there's room.
+    Image(crate::picture::Picture, Option<Box<App>>),
 }
 
 pub struct Preview {
@@ -96,6 +100,13 @@ impl Preview {
                 about.push_str(&size);
                 Preview { path, about, note, complete, stamp: (None, None), content: Content::View(Box::new(app)) }
             }
+            Loaded::Image(doc, picture, size) => {
+                let used = picture.rows.len() + 1;
+                let (pw, ph) = picture.size;
+                let about = format!("{}  {pw} × {ph}  {size}", doc.table.as_ref().map_or("image", |(f, _)| f.label));
+                let table = (h > used + 1).then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
+                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Image(picture, table) }
+            }
             Loaded::Lines(about, lines) => {
                 Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Lines(lines) }
             }
@@ -104,9 +115,9 @@ impl Preview {
 }
 
 /// Reads what the preview of `path` shows, within this thread's job's
-/// limits. `hidden` says whether a directory's dotfiles are listed, and
-/// `rows` how many of its names are wanted.
-pub fn read(path: &Path, hidden: bool, rows: usize) -> Loaded {
+/// limits, for a pane `cells` (columns, rows) in size. `hidden` says
+/// whether a directory's dotfiles are listed.
+pub fn read(path: &Path, hidden: bool, (cols, rows): (usize, usize)) -> Loaded {
     let lines = |about: String, lines: Vec<String>| Loaded::Lines(about, lines);
     let meta = match fs::metadata(path) {
         Ok(m) => m,
@@ -133,11 +144,24 @@ pub fn read(path: &Path, hidden: bool, rows: usize) -> Loaded {
         let text = format!("{kind}: too large to preview");
         return lines(size, vec![text, String::new(), "Enter to view it".into()]);
     }
+    let picture = is_image(path).then(|| crate::picture::load(path, cols, crate::picture::rows_for(rows)).ok()).flatten();
     match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES)) {
-        Ok(doc) => Loaded::Doc(Box::new(doc), size),
+        Ok(doc) => match picture {
+            Some(p) => Loaded::Image(Box::new(doc), p, size),
+            None => Loaded::Doc(Box::new(doc), size),
+        },
         Err(e) if e.kind() == io::ErrorKind::Interrupted => lines(size, vec!["Canceled".into()]),
         Err(e) => lines(size, vec![format!("Can't read it: {e}")]),
     }
+}
+
+/// Whether `path` is an image, as lyst recognizes one.
+fn is_image(path: &Path) -> bool {
+    use crate::data::{Kind, media::What};
+    crate::archive::Origin::file(path)
+        .ok()
+        .and_then(|o| crate::data::detect(&o))
+        .is_some_and(|k| matches!(k, Kind::Media(m) if m.what == What::Image))
 }
 
 /// The kind of data file `path` is, if lyst reads it whole to show it.
@@ -214,7 +238,7 @@ impl Loader {
 
     /// Starts the read once the selection has settled, and returns the
     /// preview asked for once it's read.
-    pub fn poll(&mut self, hidden: bool, rows: usize) -> Option<(PathBuf, Loaded)> {
+    pub fn poll(&mut self, hidden: bool, cells: (usize, usize)) -> Option<(PathBuf, Loaded)> {
         let (path, asked) = self.asked.clone()?;
         if let Some(r) = &self.running {
             let loaded = match r.rx.try_recv() {
@@ -229,12 +253,12 @@ impl Loader {
             return Some((path, loaded));
         }
         if asked.elapsed() >= SETTLE && self.threads.load(Ordering::Relaxed) < MAX_THREADS {
-            self.start(path, hidden, rows);
+            self.start(path, hidden, cells);
         }
         None
     }
 
-    fn start(&mut self, path: PathBuf, hidden: bool, rows: usize) {
+    fn start(&mut self, path: PathBuf, hidden: bool, cells: (usize, usize)) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let job = Job { cancel: cancel.clone(), limits: self.limits };
@@ -249,7 +273,7 @@ impl Loader {
                 }
             }
             let _done = Done(threads);
-            let loaded = crate::job::run(job, || read(&path, hidden, rows));
+            let loaded = crate::job::run(job, || read(&path, hidden, cells));
             let _ = tx.send(loaded);
         });
         if spawned.is_err() {
@@ -318,7 +342,7 @@ mod tests {
     /// What `read` gives for `path` in a preview's job, `rows` rows high.
     fn read_rows(path: &Path, hidden: bool, rows: usize) -> Preview {
         let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
-        let loaded = crate::job::run(job, || read(path, hidden, rows));
+        let loaded = crate::job::run(job, || read(path, hidden, (40, rows)));
         Preview::new(path.to_owned(), loaded, &crate::app::test_options(), (0, 0, 40, rows))
     }
 
@@ -329,7 +353,7 @@ mod tests {
     fn lines(p: &Preview) -> &[String] {
         match &p.content {
             Content::Lines(l) => l,
-            Content::View(_) => panic!("expected a description, got a view: {}", p.about),
+            _ => panic!("expected a description, got: {}", p.about),
         }
     }
 
@@ -373,11 +397,27 @@ mod tests {
         assert!(p.note.as_deref().unwrap().starts_with("Showing the first 4.0M of the decompressed file"), "{:?}", p.note);
 
         let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
-        for (f, about) in [("reads.bam", "BAM"), ("project.zip", "zip"), ("photo.jpg", "JPEG"), ("study.xlsx", "xlsx")] {
+        for (f, about) in [("reads.bam", "BAM"), ("project.zip", "zip"), ("study.xlsx", "xlsx"), ("tone.flac", "FLAC")] {
             let p = preview(&samples.join(f));
             assert!(viewed(&p), "{f}");
             assert!(p.about.contains(about), "{f}: {}", p.about);
         }
+    }
+
+    #[test]
+    fn images_are_drawn_over_their_metadata() {
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg");
+        let p = read_rows(&photo, false, 21);
+        assert_eq!(p.about, "JPEG  64 × 48  1344 bytes");
+        let Content::Image(picture, table) = &p.content else { panic!("not a picture") };
+        // Two thirds of the rows: 14 rows of cells, 28 pixels down; 64 × 48
+        // scaled to that is 37 × 28, within the 40 columns.
+        assert_eq!((picture.rows.len(), picture.rows[0].len()), (14, 37));
+        assert!(table.is_some());
+        // A short pane has room for the picture only.
+        let Content::Image(picture, table) = read_rows(&photo, false, 6).content else { panic!() };
+        assert_eq!(picture.rows.len(), 6);
+        assert!(table.is_none());
     }
 
     #[test]
@@ -392,7 +432,7 @@ mod tests {
         }
         fs::write(d.join("many.tar"), tar.into_inner().unwrap()).unwrap();
         let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
-        let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), false, 10)) else { panic!() };
+        let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), false, (40, 10))) else { panic!() };
         let text = String::from_utf8_lossy(doc.bytes()).into_owned();
         assert!(text.contains("\n# Listing only the first 1000 entries\n"), "{}", &text[..200]);
         assert!(text.contains("f999\n") && !text.contains("f1000"));
@@ -439,7 +479,7 @@ mod tests {
     fn wait(l: &mut Loader) -> PathBuf {
         let give_up = Instant::now() + Duration::from_secs(5);
         while Instant::now() < give_up {
-            if let Some((p, _)) = l.poll(false, 10) {
+            if let Some((p, _)) = l.poll(false, (40, 10)) {
                 return p;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -454,11 +494,11 @@ mod tests {
             fs::write(d.join(format!("{i}.txt")), "x").unwrap();
         }
         let mut l = Loader::new(Limits::PREVIEW);
-        assert!(l.poll(false, 10).is_none());
+        assert!(l.poll(false, (40, 10)).is_none());
         // Passing through 50 files quickly reads only the one stopped on.
         for i in 0..50 {
             l.request(&d.join(format!("{i}.txt")));
-            assert!(l.poll(false, 10).is_none());
+            assert!(l.poll(false, (40, 10)).is_none());
         }
         assert_eq!(l.asked(), Some(d.join("49.txt").as_path()));
         assert_eq!(wait(&mut l), d.join("49.txt"));
@@ -468,7 +508,7 @@ mod tests {
         // Moving on drops the one being read: only the new one arrives.
         l.request(&d.join("1.txt"));
         std::thread::sleep(SETTLE);
-        assert!(l.poll(false, 10).is_none());
+        assert!(l.poll(false, (40, 10)).is_none());
         assert_eq!(l.started, 2);
         l.request(&d.join("2.txt"));
         assert_eq!(wait(&mut l), d.join("2.txt"));
@@ -481,6 +521,6 @@ mod tests {
         assert_eq!(wait(&mut l), d.join("3.txt"));
         assert_eq!(l.started, 4);
         l.cancel();
-        assert!(l.poll(false, 10).is_none());
+        assert!(l.poll(false, (40, 10)).is_none());
     }
 }

@@ -1,6 +1,6 @@
 # Plan: a preview pane in the file browser
 
-Status: **phases 1 to 3 done** (December 2026); phase 4 (optional) not started.
+Status: **phases 1 to 4 done** (December 2026); kitty and sixel images not started.
 
 ## Problem
 
@@ -239,6 +239,27 @@ file. Loading is a background job, like `U` and `F`:
 4. **Optional:** image previews in terminals that support them (kitty
    graphics or sixel, for example with the `ratatui-image` crate's protocol
    code). Without that support, images keep their metadata table.
+
+   **As built:** half blocks instead (`src/picture.rs`): `▀` in the top
+   pixel's color on the bottom pixel's, two pixels a cell. That works in any
+   terminal with color and draws like text, so moving on simply draws over
+   it. The kitty and sixel protocols draw outside the text cells, so the
+   pane would have to clear their images itself, and neither could be
+   checked here (tmux shows neither). They'd still be worth adding for
+   terminals that have them; this would remain the fallback.
+   - The `image` crate decodes JPEG, PNG, GIF, WebP, TIFF, BMP and ICO
+     (about 1.1 MB more in the release binary), on the preview thread,
+     turned by the EXIF orientation, with decoding limited to 512 MB.
+     Other formats keep their metadata table only.
+   - The picture takes two thirds of a pane 12 or more rows high (all of a
+     shorter one), keeps its proportions, and is scaled up to at most twice
+     its size. The metadata table goes under it, after a blank row.
+   - 24-bit color when `COLORTERM` is `truecolor` or `24bit`, otherwise the
+     nearest of the 256-color palette's cube and grays. Some terminals have
+     24-bit color without saying so, and get the 256-color palette.
+   - Transparent pixels show the theme's background.
+   - Previews are now dropped when the window's width changes too, since
+     pictures are scaled to the pane.
 
 ## Tests
 

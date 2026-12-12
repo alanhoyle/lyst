@@ -15,6 +15,7 @@ mod history;
 #[cfg(unix)]
 mod owners;
 mod paths;
+mod picture;
 mod preview;
 mod preprocess;
 mod rows;

@@ -114,7 +114,13 @@ lists every key.
     the mouse wheel over it does, and Enter views the file from where the
     preview was scrolled to (a compressed or converted file that was
     previewed whole isn't read again). The last few previews are kept, so
-    going back to a file shows it at once; F5 rereads them
+    going back to a file shows it at once; F5 rereads them.
+    Images (JPEG, PNG, GIF, WebP, TIFF, BMP and ICO, read with
+    [image](https://crates.io/crates/image)) are drawn in the pane above
+    their metadata, with half-block characters, two pixels to a character,
+    so it works in any terminal with color. They're in 24-bit color where
+    `COLORTERM` says the terminal has it (`truecolor` or `24bit`), and in its
+    256 colors otherwise. Other image formats show their metadata only
   - From the viewer, `X`/Esc returns to the list, `[`/`]` step through the
     directory's files, and `B` opens the browser at the current file
 - `O` opens the file you're viewing in the OS's default application (`open` on

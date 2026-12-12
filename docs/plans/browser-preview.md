@@ -1,6 +1,6 @@
 # Plan: a preview pane in the file browser
 
-Status: **proposed** (planned December 2026, not started).
+Status: **phase 1 done** (December 2026); phases 2 to 4 not started.
 
 ## Problem
 
@@ -191,6 +191,17 @@ file. Loading is a background job, like `U` and `F`:
    binary files. Directories and non-regular files show their summaries.
    This phase delivers most of the value and covers all the drawing work,
    with almost no risk of hanging.
+
+   **As built:** `src/preview.rs` loads on the UI thread when the
+   selection changes. It reads at most the first 1 MB of a regular file
+   (`Document::open_range`, so a huge file isn't indexed in full) and says
+   so in the title. It uses `data::detect`, `archive::detect` and
+   `compress::detect`, which only read the start of the file, to describe
+   files that are shown converted rather than converting them.
+   Preprocessors aren't run. The pane hides itself below 90 columns; turning
+   it on there says why. Scrolling the preview, `loading…` and the cache
+   wait for phases 2 and 3. A file on a slow mount can still stall the UI
+   until phase 2.
 2. **The background loader.** Per-thread feedback, debounce, cancellation,
    `load_preview` with limits, then compressed files, tables, archives, data
    files, media and preprocessors, in that order.

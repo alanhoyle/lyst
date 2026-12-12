@@ -187,6 +187,32 @@ pub struct Options {
     pub ansi: bool,
 }
 
+/// Options as lyst starts with none given (highlighting off), for tests.
+#[cfg(test)]
+pub(crate) fn test_options() -> Options {
+    Options {
+        wrap: false,
+        hex: false,
+        numbers: false,
+        tab: 8,
+        encoding: Encoding::Utf8,
+        follow: false,
+        classic: false,
+        regex: false,
+        highlight: HlConfig::new(false, None, None).unwrap(),
+        ansi: true,
+    }
+}
+
+/// What `out` shows on a `w` × `h` screen, for tests.
+#[cfg(test)]
+pub(crate) fn render(out: &[u8], w: u16, h: u16) -> vt100::Parser {
+    use std::num::NonZeroU16;
+    let mut p = vt100::Parser::new(NonZeroU16::new(h).unwrap(), NonZeroU16::new(w).unwrap(), 0);
+    p.process(out);
+    p
+}
+
 pub enum Source {
     Stdin,
     Path(PathBuf),
@@ -500,8 +526,14 @@ pub struct App {
     history: Vec<String>,
     mode: Mode,
     message: Option<(String, bool)>,
+    /// The screen area drawn in: `width` × `height` from column `left`,
+    /// row `top`. The whole terminal, except for a preview.
+    left: usize,
+    top: usize,
     width: usize,
     height: usize,
+    /// Whether the status and bottom bars are drawn (not in a preview).
+    chrome: bool,
     /// line index -> wrapped row count, for the current width/encoding.
     wrap_cache: HashMap<usize, usize>,
     pub quit: bool,
@@ -543,8 +575,11 @@ impl App {
             history: Vec::new(),
             mode: Mode::Normal,
             message: None,
+            left: 0,
+            top: 0,
             width: w as usize,
             height: h as usize,
+            chrome: true,
             wrap_cache: HashMap::new(),
             quit: false,
             quit_all: false,
@@ -566,6 +601,54 @@ impl App {
             app.go_end();
         }
         app
+    }
+
+    /// A preview of `doc` for the file browser: the text area alone, with
+    /// no bars, in the `w` × `h` area at column `x`, row `y`.
+    pub fn preview(doc: Document, mut opts: Options, x: usize, y: usize, w: usize, h: usize) -> Self {
+        opts.follow = false;
+        let path = PathBuf::from(&doc.name);
+        let mut app = App::new(vec![Source::Path(path)], 0, doc, opts);
+        app.chrome = false;
+        app.message = None;
+        app.place(x, y, w, h);
+        app
+    }
+
+    /// Moves a preview to the `w` × `h` area at column `x`, row `y`.
+    pub fn place(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        if (w, h) != (self.width, self.height) {
+            self.invalidate_layout();
+        }
+        (self.left, self.top, self.width, self.height) = (x, y, w, h);
+    }
+
+    /// Draws a preview's text area (the caller begins and ends the frame).
+    pub fn draw_preview(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.draw_body(out)
+    }
+
+    /// How the file is shown, for a preview's title: codec, preprocessor,
+    /// table format or syntax, and hex.
+    pub fn view_labels(&self) -> Vec<&str> {
+        let mut labels = Vec::new();
+        if let Some((codec, _)) = self.doc.compressed {
+            labels.push(codec.label());
+        }
+        if let Some(f) = &self.doc.filter {
+            labels.push(f.as_str());
+        }
+        if self.view.hex {
+            labels.push("HEX");
+        } else if let Some(t) = &self.view.table {
+            labels.push(t.format.label);
+        } else if let Some(h) = &self.view.hl
+            && self.opts.highlight.enabled
+            && !self.view.ansi
+        {
+            labels.push(h.name());
+        }
+        labels
     }
 
     fn fresh_view(&self) -> View {
@@ -1031,7 +1114,18 @@ impl App {
     // ---------------------------------------------------------------- geometry
 
     fn text_rows(&self) -> usize {
-        self.height.saturating_sub(2).max(1)
+        let bars = if self.chrome { 2 } else { 0 };
+        self.height.saturating_sub(bars).max(1)
+    }
+
+    /// A painter for a row of the text area.
+    fn painter(&self) -> Painter {
+        Painter::new_at(self.left, self.width)
+    }
+
+    /// The screen row of row `y` of the text area.
+    fn row(&self, y: usize) -> usize {
+        self.top + y + usize::from(self.chrome)
     }
 
     fn gutter_width(&self) -> usize {
@@ -1995,6 +2089,16 @@ impl App {
         if let Some(text) = self.clipboard.take() {
             queue!(out, Print(crate::external::osc52(&text)))?;
         }
+        self.draw_body(out)?;
+        self.draw_themes(out)?;
+        self.draw_status(out)?;
+        self.draw_bottom(out)?;
+        queue!(out, terminal::EndSynchronizedUpdate)?;
+        out.flush()
+    }
+
+    /// The text area: the text, table, hex dump or help page.
+    fn draw_body(&mut self, out: &mut impl Write) -> io::Result<()> {
         match self.mode {
             Mode::Help { scroll } | Mode::Info { scroll } => self.draw_page(out, scroll)?,
             _ if self.view.hex => self.draw_hex(out)?,
@@ -2007,11 +2111,7 @@ impl App {
                 self.draw_text(out)?;
             }
         }
-        self.draw_themes(out)?;
-        self.draw_status(out)?;
-        self.draw_bottom(out)?;
-        queue!(out, terminal::EndSynchronizedUpdate)?;
-        out.flush()
+        Ok(())
     }
 
     fn row_matches(&self, hay: &[u8], base: usize) -> Vec<(usize, usize, bool)> {
@@ -2044,9 +2144,12 @@ impl App {
         let mut bottom = line;
         while y < rows {
             if line >= self.doc.line_count() {
-                let mut p = Painter::new(self.width);
-                p.text(self.theme.gutter, "~");
-                p.finish(out, y + 1, self.theme.text)?;
+                let mut p = self.painter();
+                // Past the end, as less marks it; a preview leaves it blank.
+                if self.chrome {
+                    p.text(self.theme.gutter, "~");
+                }
+                p.finish(out, self.row(y), self.theme.text)?;
                 y += 1;
                 continue;
             }
@@ -2064,7 +2167,7 @@ impl App {
                 if y >= rows {
                     break;
                 }
-                let mut p = Painter::new(self.width);
+                let mut p = self.painter();
                 if gw > 0 {
                     let g = if ri == 0 { format!("{:>w$} ", self.orig_line(line) + 1, w = gw - 1) } else { " ".repeat(gw) };
                     p.text(self.theme.gutter, &g);
@@ -2089,7 +2192,7 @@ impl App {
                         break;
                     }
                 }
-                p.finish(out, y + 1, self.theme.text)?;
+                p.finish(out, self.row(y), self.theme.text)?;
                 y += 1;
             }
             bottom = line;
@@ -2134,9 +2237,12 @@ impl App {
         let mut line = top;
         while y < rows {
             if line >= count {
-                let mut p = Painter::new(self.width);
-                p.text(self.theme.gutter, "~");
-                p.finish(out, y + 1, self.theme.text)?;
+                let mut p = self.painter();
+                // Past the end, as less marks it; a preview leaves it blank.
+                if self.chrome {
+                    p.text(self.theme.gutter, "~");
+                }
+                p.finish(out, self.row(y), self.theme.text)?;
             } else {
                 self.draw_table_row(out, &t, line, y)?;
                 self.view.bottom_line = line;
@@ -2161,7 +2267,7 @@ impl App {
         } else {
             t.row_cells(bytes, &|b, m| self.layout(b, m))
         };
-        let mut p = Painter::new(self.width);
+        let mut p = self.painter();
         if gw > 0 {
             p.text(self.theme.gutter, &format!("{:>w$} ", self.orig_line(line) + 1, w = gw - 1));
         }
@@ -2222,7 +2328,7 @@ impl App {
                 break;
             }
         }
-        p.finish(out, y + 1, fill)
+        p.finish(out, self.row(y), fill)
     }
 
     fn draw_hex(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -2234,7 +2340,7 @@ impl App {
         let enc = self.opts.encoding;
         for y in 0..self.text_rows() {
             let off = (self.view.hex_top + y) * 16;
-            let mut p = Painter::new(self.width);
+            let mut p = self.painter();
             if off < data.len() || (off == 0 && y == 0) {
                 p.text(self.theme.gutter, &format!("{off:0digits$X}  "));
                 let row = &data[off..(off + 16).min(data.len())];
@@ -2254,7 +2360,7 @@ impl App {
                     p.put(self.style_at(&matches, off + i - vs, base), encoding::hex_glyph(b, enc), 1);
                 }
             }
-            p.finish(out, y + 1, self.theme.text)?;
+            p.finish(out, self.row(y), self.theme.text)?;
         }
         Ok(())
     }
@@ -2491,12 +2597,19 @@ pub(crate) fn draw_page(
 pub(crate) struct Painter {
     segs: Vec<(Style, String)>,
     col: usize,
+    /// The screen column the row starts at.
+    x: usize,
     width: usize,
 }
 
 impl Painter {
     pub fn new(width: usize) -> Self {
-        Painter { segs: Vec::new(), col: 0, width }
+        Painter::new_at(0, width)
+    }
+
+    /// A row `width` columns wide starting at screen column `x`.
+    pub fn new_at(x: usize, width: usize) -> Self {
+        Painter { segs: Vec::new(), col: 0, x, width }
     }
 
     /// Adds one character of display width `w`; false if it doesn't fit.
@@ -2529,7 +2642,7 @@ impl Painter {
         self.text(Style { bold: true, ..theme.text }, label);
         self.text(theme.text, &shown);
         self.text(theme.hint, hint);
-        let cx = (label.width() + shown.width()).min(width.saturating_sub(1));
+        let cx = self.x + (label.width() + shown.width()).min(width.saturating_sub(1));
         self.finish(out, y, theme.text)?;
         queue!(out, cursor::MoveTo(cx as u16, y as u16), cursor::Show)
     }
@@ -2539,7 +2652,7 @@ impl Painter {
         if pad > 0 {
             self.segs.push((fill, " ".repeat(pad)));
         }
-        queue!(out, cursor::MoveTo(0, y as u16))?;
+        queue!(out, cursor::MoveTo(self.x as u16, y as u16))?;
         for (s, text) in &self.segs {
             queue!(out, SetAttribute(Attribute::Reset))?;
             for (on, attr) in [
@@ -2586,6 +2699,36 @@ fn mime_type(head: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_draws_only_in_its_area() {
+        let text: String = (1..=20).map(|i| format!("line {i} {}\n", "x".repeat(60))).collect();
+        let doc = Document::from_bytes("t.txt", text.into_bytes());
+        let mut app = App::preview(doc, opts(), 40, 2, 30, 5);
+        let mut out = Vec::new();
+        app.draw_preview(&mut out).unwrap();
+        let screen = render(&out, 80, 10);
+        let s = screen.screen();
+        for row in 0..10 {
+            let line = s.contents_between(row, 0, row, 40);
+            assert!(line.trim().is_empty(), "row {row} left of the area: {line:?}");
+            let right = s.contents_between(row, 70, row, 80);
+            assert!(right.trim().is_empty(), "row {row} right of the area: {right:?}");
+        }
+        // No status bar above, no bottom bar below: rows 2 to 6 hold lines 1 to 5.
+        assert!(s.contents_between(1, 0, 1, 80).trim().is_empty());
+        assert!(s.contents_between(7, 0, 7, 80).trim().is_empty());
+        assert_eq!(s.contents_between(2, 40, 2, 47), "line 1 ");
+        assert_eq!(s.contents_between(6, 40, 6, 47), "line 5 ");
+
+        // Moved and resized, it lays the text out again.
+        app.place(10, 0, 20, 3);
+        let mut out = Vec::new();
+        app.draw_preview(&mut out).unwrap();
+        let s = render(&out, 80, 10);
+        assert_eq!(s.screen().contents_between(0, 10, 0, 30), format!("line 1 {}", "x".repeat(13)));
+        assert!(s.screen().contents_between(3, 0, 3, 80).trim().is_empty());
+    }
 
     fn opts() -> Options {
         Options {

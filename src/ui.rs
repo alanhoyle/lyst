@@ -26,7 +26,8 @@ impl Ui {
         Ui { browser: None, viewer: Some(app), opts, prefs, mouse: false, done: false }
     }
 
-    pub fn with_browser(browser: Browser, opts: Options) -> Self {
+    pub fn with_browser(mut browser: Browser, opts: Options) -> Self {
+        browser.set_options(opts.clone());
         let prefs = browser.prefs();
         Ui { browser: Some(browser), viewer: None, opts, prefs, mouse: false, done: false }
     }
@@ -155,6 +156,7 @@ impl Ui {
             mouse: self.mouse,
             classic: opts.classic,
             wide: prefs.wide,
+            preview: prefs.preview,
             sort: prefs.sort(),
             hidden: prefs.show_hidden(),
         }
@@ -208,6 +210,7 @@ impl Ui {
             }
             match Browser::new(&dir, self.opts.classic, self.prefs) {
                 Ok(mut b) => {
+                    b.set_options(self.opts.clone());
                     if let Some(name) = select {
                         b.select_name(&name);
                     }
@@ -223,6 +226,7 @@ impl Ui {
         }
         match &mut self.browser {
             Some(b) if !v.quit_all => {
+                b.set_options(self.opts.clone());
                 b.refresh();
                 if let Some(p) = v.current_path() {
                     b.select_path(p);
@@ -282,7 +286,7 @@ mod tests {
         };
         let mut app = App::new(vec![Source::Stdin], 0, Document::from_bytes("t", b"x\n".to_vec()), opts);
         app.resize(80, 25);
-        let mut ui = Ui::with_viewer(app, Prefs::new(true).sorted(crate::browser::Sort::Size));
+        let mut ui = Ui::with_viewer(app, Prefs::new(true).sorted(crate::browser::Sort::Size).previewing(true));
         for c in ['w', '#', 'E', 'S', 'R'] {
             ui.on_key(key(c, KeyModifiers::NONE));
         }
@@ -292,7 +296,8 @@ mod tests {
         assert_eq!(
             s.options(),
             [
-                "--wrap", "--numbers", "--regex", "--no-syntax", "--no-mouse", "--classic", "--wide", "--tabs=4",
+                "--wrap", "--numbers", "--regex", "--no-syntax", "--no-mouse", "--classic", "--wide", "--preview",
+                "--tabs=4",
                 "--encoding=cp437", "--sort=size"
             ]
         );

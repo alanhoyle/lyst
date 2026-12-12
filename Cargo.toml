@@ -40,6 +40,10 @@ zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+[dev-dependencies]
+# A terminal emulator, to check where tests' frames put things on screen.
+vt100 = "0.18.1"
+
 [profile.release]
 lto = true
 codegen-units = 1

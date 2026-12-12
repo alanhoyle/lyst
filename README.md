@@ -98,6 +98,12 @@ lists every key.
   - `F2` sorts by name, extension, size or date, `F3` shows dotfiles, and `F4`
     switches to a compact multi-column view (start with them set using
     `--sort`, `--hidden` and `--wide`)
+  - `P` (or `F6`) shows the selected entry in a pane beside the list, in
+    windows at least 90 columns wide (start with it on using `--preview`).
+    Text files show as the viewer shows them, with highlighting, table view
+    or hex, from their first 1 MB. Directories list their contents. Named
+    pipes and devices aren't opened. Compressed files, archives, and data
+    and media files are described; Enter shows them as usual
   - From the viewer, `X`/Esc returns to the list, `[`/`]` step through the
     directory's files, and `B` opens the browser at the current file
 - `O` opens the file you're viewing in the OS's default application (`open` on
@@ -267,14 +273,14 @@ comments:
 
 They're read before the command line, so options typed there win. Each on/off
 option has an opposite for that: `--no-wrap`, `--no-numbers`, `--no-hex`,
-`--no-regex`, `--highlight`, `--ansi`, `--mouse`, `--no-classic`, `--no-wide`,
+`--no-regex`, `--highlight`, `--ansi`, `--mouse`, `--no-classic`, `--no-wide`, `--no-preview`,
 `--no-hidden`, `--preprocess` and `--ls-colors`. `--no-config` ignores the
 file, and a mistake in it is reported with the file's name.
 
 Like LIST's Alt-C "cloning", **Ctrl-S** or **Alt-C**, in the viewer or the
 browser, saves the settings in effect as the defaults: wrap, line numbers, tab
 width, encoding, regex search, syntax highlighting, mouse, classic colors and
-theme, and the browser's sort order, dotfiles and column view. Other lines in
+theme, and the browser's sort order, dotfiles, column view and preview pane. Other lines in
 the file, comments included, are kept. (On macOS, Alt-C needs the terminal's
 Option key set to act as Meta; Ctrl-S always works.)
 

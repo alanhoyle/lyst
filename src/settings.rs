@@ -78,6 +78,7 @@ pub struct Settings {
     pub mouse: bool,
     pub classic: bool,
     pub wide: bool,
+    pub preview: bool,
     pub sort: Sort,
     pub hidden: bool,
 }
@@ -97,6 +98,7 @@ impl Default for Settings {
             mouse: true,
             classic: false,
             wide: false,
+            preview: false,
             sort: Sort::Name,
             hidden: false,
         }
@@ -108,7 +110,8 @@ impl Default for Settings {
 const MANAGED: &[&str] = &[
     "--wrap", "-w", "--no-wrap", "--numbers", "-n", "--no-numbers", "--tabs", "-t", "--encoding", "-e", "--regex",
     "-r", "--no-regex", "--no-syntax", "--highlight", "--theme", "--no-ansi", "--ansi", "--no-mouse", "--mouse",
-    "--classic", "--no-classic", "--wide", "--no-wide", "--sort", "--hidden", "--no-hidden",
+    "--classic", "--no-classic", "--wide", "--no-wide", "--preview", "--no-preview", "--sort", "--hidden",
+    "--no-hidden",
 ];
 
 const HEADER: &str = "\
@@ -136,6 +139,7 @@ impl Settings {
         flag(self.mouse, d.mouse, "--mouse", "--no-mouse");
         flag(self.classic, d.classic, "--classic", "--no-classic");
         flag(self.wide, d.wide, "--wide", "--no-wide");
+        flag(self.preview, d.preview, "--preview", "--no-preview");
         flag(self.hidden, d.hidden, "--hidden", "--no-hidden");
         if self.tabs != d.tabs {
             v.push(format!("--tabs={}", self.tabs));

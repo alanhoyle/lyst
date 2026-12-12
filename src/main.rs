@@ -14,6 +14,7 @@ mod history;
 #[cfg(unix)]
 mod owners;
 mod paths;
+mod preview;
 mod preprocess;
 mod rows;
 mod search;
@@ -45,7 +46,7 @@ Settings: options are also read from a settings file, one per line, before the c
 `config` in $LYST_CONFIG_DIR, else $XDG_CONFIG_HOME/lyst, else ~/.config/lyst. Ctrl-S or Alt-C\n\
 in lyst saves the current settings there. Each on/off option has an opposite to override it:\n\
 --no-wrap, --no-numbers, --no-hex, --no-regex, --highlight, --ansi, --mouse, --no-classic,\n\
---no-wide, --no-hidden, --preprocess, --ls-colors."
+--no-wide, --no-preview, --no-hidden, --preprocess, --ls-colors."
 )]
 struct Cli {
     /// Files to view, or a directory to browse (default: browse the current directory)
@@ -122,6 +123,11 @@ struct Cli {
     wide: bool,
     #[arg(long, hide = true, overrides_with = "wide")]
     no_wide: bool,
+    /// Show the selected file in a pane beside the file browser's list (toggle with P)
+    #[arg(long, overrides_with = "no_preview")]
+    preview: bool,
+    #[arg(long, hide = true, overrides_with = "preview")]
+    no_preview: bool,
     /// Don't color the file browser's names by file type (LS_COLORS or LSCOLORS, as ls does)
     #[arg(long, overrides_with = "ls_colors")]
     no_ls_colors: bool,
@@ -234,7 +240,7 @@ fn main() -> ExitCode {
         ansi: !cli.no_ansi,
     };
 
-    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).hidden(cli.hidden).colored(!cli.no_ls_colors);
+    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).hidden(cli.hidden).colored(!cli.no_ls_colors).previewing(cli.preview);
     if let Some(dir) = browse_dir {
         if !io::stdout().is_terminal() {
             eprintln!("lyst: the file browser needs a terminal");

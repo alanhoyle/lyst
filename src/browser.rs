@@ -1,6 +1,6 @@
 //! Directory browser shown when lyst is started without a file.
 
-use crate::app::{Painter, Style, Theme};
+use crate::app::{Options, Painter, Style, Theme};
 use crate::findfiles::Walk;
 use crate::goto::DirPrompt;
 use crate::usage::Usage;
@@ -13,6 +13,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// The narrowest window the preview pane is shown in.
+const PREVIEW_MIN_WIDTH: usize = 90;
+
+/// The narrowest the file list gets beside the preview pane.
+const LIST_MIN_WIDTH: usize = 40;
+
 /// Browser settings that persist when the browser is reopened.
 #[derive(Clone, Copy)]
 pub struct Prefs {
@@ -22,11 +28,17 @@ pub struct Prefs {
     pub wide: bool,
     /// Color names by file type as ls does.
     colors: bool,
+    /// Show the selected file in a pane beside the list.
+    pub preview: bool,
 }
 
 impl Prefs {
     pub fn new(wide: bool) -> Self {
-        Prefs { sort: Sort::Name, show_hidden: false, wide, colors: true }
+        Prefs { sort: Sort::Name, show_hidden: false, wide, colors: true, preview: false }
+    }
+
+    pub fn previewing(self, preview: bool) -> Self {
+        Prefs { preview, ..self }
     }
 
     pub fn colored(self, colors: bool) -> Self {
@@ -166,12 +178,15 @@ DISPLAY
   F3                        show or hide dotfiles
   F4                        one line per file, or columns
   F5 or Ctrl-R              reread the directory
+  P or F6                   show the selected file in a pane beside the
+                            list (in windows at least 90 columns wide)
 
 OTHER
   h, F1 or ?                this help
   F9                        mouse on/off
   Ctrl-S or Alt-C           save the settings (sort, dotfiles, columns,
-                            and the viewer's) as the defaults for next time
+                            preview, and the viewer's) as the defaults for
+                            next time
   Q or Esc                  quit
 ";
 
@@ -205,6 +220,12 @@ pub struct Browser {
     sort: Sort,
     show_hidden: bool,
     wide: bool,
+    /// Whether the preview pane is on (it's hidden in narrow windows).
+    preview: bool,
+    /// The selected entry's preview, while the pane is shown.
+    pane: Option<crate::preview::Preview>,
+    /// The viewer's display settings, for previews; no pane until they're set.
+    opts: Option<Options>,
     /// The name prefix being typed after `/`, while jumping.
     jump: Option<String>,
     /// Set when the user asks to edit the selected file; the caller runs
@@ -248,6 +269,9 @@ impl Browser {
             sort: prefs.sort,
             show_hidden: prefs.show_hidden,
             wide: prefs.wide,
+            preview: prefs.preview,
+            pane: None,
+            opts: None,
             jump: None,
             usage: None,
             goto: None,
@@ -340,6 +364,7 @@ impl Browser {
         if self.find.is_some() {
             return self.update_find(true);
         }
+        self.pane = None;
         let name = self.entries.get(self.sel).map(|e| e.name.clone());
         if let Err(e) = self.load() {
             self.error(format!("{}: {e}", self.dir.display()));
@@ -404,7 +429,44 @@ impl Browser {
     }
 
     pub fn prefs(&self) -> Prefs {
-        Prefs { sort: self.sort, show_hidden: self.show_hidden, wide: self.wide, colors: self.colors.is_some() }
+        Prefs {
+            sort: self.sort,
+            show_hidden: self.show_hidden,
+            wide: self.wide,
+            colors: self.colors.is_some(),
+            preview: self.preview,
+        }
+    }
+
+    /// The viewer's display settings (encoding, tabs, highlighting, ...),
+    /// which previews use.
+    pub fn set_options(&mut self, opts: Options) {
+        self.opts = Some(opts);
+        self.pane = None;
+    }
+
+    /// The preview pane's first column and width, when it's shown: on,
+    /// the window wide enough for it, and no help page over everything.
+    fn pane_area(&self) -> Option<(usize, usize)> {
+        if !self.preview || self.opts.is_none() || self.help.is_some() || self.width < PREVIEW_MIN_WIDTH {
+            return None;
+        }
+        let list = (self.width / 2).max(LIST_MIN_WIDTH);
+        // One column between them for the divider.
+        Some((list + 1, self.width - list - 1))
+    }
+
+    /// The width of the file list: all of the window, less the pane.
+    fn list_width(&self) -> usize {
+        self.pane_area().map_or(self.width, |(x, _)| x - 1)
+    }
+
+    fn toggle_preview(&mut self) {
+        self.preview = !self.preview;
+        self.pane = None;
+        if self.preview && self.width < PREVIEW_MIN_WIDTH {
+            self.flash(format!("The preview shows in windows at least {PREVIEW_MIN_WIDTH} columns wide"));
+        }
     }
 
     /// Column width and column count for the wide view.
@@ -413,7 +475,7 @@ impl Browser {
             return (self.width, 1);
         }
         let longest = self.entries.iter().map(|e| e.label().width()).max().unwrap_or(1);
-        let avail = self.width.saturating_sub(1).max(1);
+        let avail = self.list_width().saturating_sub(1).max(1);
         let colw = (longest + 2).clamp(8, 34).min(avail);
         (colw, (avail / colw).max(1))
     }
@@ -672,6 +734,7 @@ impl Browser {
                 self.refresh();
             }
             KeyCode::F(5) => self.refresh(),
+            KeyCode::F(6) | KeyCode::Char('p' | 'P') if !ctrl => self.toggle_preview(),
             KeyCode::Char('~') => {
                 if let Some(home) = crate::paths::home() {
                     self.chdir(home, None);
@@ -871,7 +934,7 @@ impl Browser {
             MouseEventKind::ScrollUp => self.sel = self.sel.saturating_sub(3 * cols),
             MouseEventKind::Down(MouseButton::Left) => {
                 let row = m.row as usize;
-                if row == 0 || row > self.rows() {
+                if row == 0 || row > self.rows() || m.column as usize >= self.list_width() {
                     return None;
                 }
                 // Column 0 is the left margin; each grid cell is `colw` wide.
@@ -959,6 +1022,11 @@ impl Browser {
         } else {
             self.draw_list(out)?;
         }
+        if let Some((x, w)) = self.pane_area() {
+            self.draw_pane(out, x, w)?;
+        } else {
+            self.pane = None;
+        }
         if let Some(g) = &self.goto {
             self.draw_suggestions(out, g)?;
         }
@@ -976,10 +1044,64 @@ impl Browser {
         }
     }
 
+    /// The divider and the preview pane, `w` columns from column `x`: a
+    /// title row with the name, then the selected entry's contents.
+    fn draw_pane(&mut self, out: &mut impl Write, x: usize, w: usize) -> io::Result<()> {
+        let rows = self.rows();
+        for y in 1..=rows {
+            // The divider, and the margin left of a preview's contents.
+            let mut p = Painter::new_at(x - 1, 2);
+            p.text(self.theme.gutter, "│");
+            p.finish(out, y, self.theme.text)?;
+        }
+        let Some(e) = self.entries.get(self.sel) else {
+            self.pane = None;
+            for y in 1..=rows {
+                Painter::new_at(x, w).finish(out, y, self.theme.text)?;
+            }
+            return Ok(());
+        };
+        let path = e.path.clone();
+        // The contents start a column in, under the title's name.
+        let area = (x + 1, 2, w.saturating_sub(1).max(1), rows.saturating_sub(1).max(1));
+        if !self.pane.as_ref().is_some_and(|p| p.is_current(&path)) {
+            let Some(opts) = &self.opts else { return Ok(()) };
+            self.pane = Some(crate::preview::load(&path, opts, self.show_hidden, area));
+        }
+        let Some(pane) = &mut self.pane else { return Ok(()) };
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let mut p = Painter::new_at(x, w);
+        p.text(Style { bold: true, ..self.theme.text }, &format!(" {name}"));
+        if !pane.about.is_empty() {
+            p.text(self.theme.gutter, &format!("  {}", pane.about));
+        }
+        p.finish(out, 1, self.theme.text)?;
+        if rows < 2 {
+            return Ok(());
+        }
+        match &mut pane.content {
+            crate::preview::Content::View(app) => {
+                app.place(area.0, area.1, area.2, area.3);
+                app.draw_preview(out)?;
+            }
+            crate::preview::Content::Lines(lines) => {
+                for y in 0..rows - 1 {
+                    let mut p = Painter::new_at(x, w);
+                    if let Some(l) = lines.get(y) {
+                        let style = if l.ends_with('/') { self.theme.dir } else { self.theme.text };
+                        p.text(style, &format!(" {l}"));
+                    }
+                    p.finish(out, y + 2, self.theme.text)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn draw_grid(&self, out: &mut impl Write, colw: usize, cols: usize) -> io::Result<()> {
         let cell = colw.saturating_sub(2).max(1);
         for y in 0..self.rows() {
-            let mut p = Painter::new(self.width);
+            let mut p = Painter::new(self.list_width());
             p.text(self.theme.text, " ");
             for c in 0..cols {
                 let i = (self.top + y) * cols + c;
@@ -1004,12 +1126,13 @@ impl Browser {
 
     fn draw_list(&self, out: &mut impl Write) -> io::Result<()> {
         let rows = self.rows();
+        let width = self.list_width();
         // Permissions only on Unix, and only when names keep a fair width.
-        let perms = cfg!(unix) && self.width >= 64;
+        let perms = cfg!(unix) && width >= 64;
         let meta_w = if perms { 37 } else { 26 }; // "  12.3M  2026-11-25 21:16  rwxr-xr-x"
-        let name_w = self.width.saturating_sub(meta_w + 2).max(8);
+        let name_w = width.saturating_sub(meta_w + 2).max(8);
         for y in 0..rows {
-            let mut p = Painter::new(self.width);
+            let mut p = Painter::new(width);
             let i = self.top + y;
             let fill = if i == self.sel { self.theme.select } else { self.theme.text };
             if let Some(e) = self.entries.get(i) {
@@ -1574,6 +1697,84 @@ mod tests {
     }
 
     /// The screen as plain text, escape sequences removed.
+    /// The browser's frame on its `w` × `h` screen.
+    fn frame(b: &mut Browser, w: u16, h: u16) -> vt100::Parser {
+        b.resize(w, h);
+        let mut out = Vec::new();
+        b.draw(&mut out).unwrap();
+        crate::app::render(&out, w, h)
+    }
+
+    #[test]
+    fn p_shows_the_selected_file_beside_the_list() {
+        let dir = fixture("preview");
+        let long = format!("{}.txt", "n".repeat(90));
+        fs::write(dir.join(&long), "").unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
+        b.set_options(crate::app::test_options());
+        assert!(!frame(&mut b, 120, 12).screen().contents().contains('│'));
+
+        press(&mut b, "P");
+        assert!(b.prefs().preview);
+        let f = frame(&mut b, 120, 12);
+        let s = f.screen();
+        // The list takes half; the pane starts after the divider.
+        for row in 1..=10 {
+            assert_eq!(s.contents_between(row, 60, row, 61), "│", "row {row}");
+        }
+        assert_eq!(s.contents_between(1, 61, 1, 120).trim_end(), " Zeta  0 entries");
+        // The long name is cut off at the divider.
+        let row = (0..12).find(|&r| s.contents_between(r, 0, r, 10).contains("nnnn")).unwrap();
+        assert!(s.contents_between(row, 0, row, 60).contains('…'));
+
+        // It follows the selection.
+        b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let f = frame(&mut b, 120, 12);
+        assert!(f.screen().contents_between(1, 61, 1, 120).starts_with(" A.md  "));
+        assert_eq!(f.screen().contents_between(2, 62, 2, 63), "1");
+
+        // A click on the pane doesn't select anything; one on the list does.
+        let click = |column, row| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(b.on_mouse(click(80, 2)).is_none());
+        assert_eq!(b.entries[b.sel].name, "A.md");
+        assert!(b.on_mouse(click(10, 2)).is_some());
+        assert_eq!(b.entries[b.sel].name, "Zeta");
+
+        // The help page takes the whole window; F6 turns the pane off too.
+        b.on_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+        assert!(!frame(&mut b, 120, 12).screen().contents().contains('│'));
+        b.help = None;
+        b.on_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE));
+        assert!(!b.prefs().preview);
+        assert!(!frame(&mut b, 120, 12).screen().contents().contains('│'));
+    }
+
+    #[test]
+    fn the_preview_waits_for_a_wide_enough_window() {
+        let dir = fixture("preview-narrow");
+        let mut b = Browser::new(&dir, false, Prefs::new(true).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        // The wide view fits beside the pane.
+        let f = frame(&mut b, 100, 10);
+        assert_eq!(f.screen().contents_between(1, 50, 1, 51), "│");
+        assert!(f.screen().contents_between(1, 0, 1, 50).contains("Zeta/"));
+        assert!(!frame(&mut b, 89, 10).screen().contents().contains('│'));
+
+        // Turning it on in a narrow window says why it doesn't show.
+        let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
+        b.set_options(crate::app::test_options());
+        b.resize(80, 10);
+        press(&mut b, "p");
+        let f = frame(&mut b, 80, 10);
+        assert!(f.screen().contents_between(9, 0, 9, 80).contains("at least 90 columns"));
+        assert!(frame(&mut b, 90, 10).screen().contents().contains('│'));
+    }
+
     fn screen(b: &mut Browser) -> String {
         let mut out = Vec::new();
         b.draw(&mut out).unwrap();

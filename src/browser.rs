@@ -1883,6 +1883,8 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(lines.as_bytes()).unwrap();
         fs::write(dir.join("b.txt.gz"), gz.finish().unwrap()).unwrap();
+        // The listing holds canonical paths (on macOS /var is /private/var).
+        let dir = crate::paths::canonicalize(&dir).unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
         let top = |b: &mut Browser| frame(b, 120, 12).screen().contents_between(2, 62, 2, 66).trim_end().to_string();

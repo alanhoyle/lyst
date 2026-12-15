@@ -35,7 +35,11 @@ impl Ui {
     pub fn draw(&mut self, out: &mut impl Write) -> io::Result<()> {
         match (&mut self.viewer, &mut self.browser) {
             (Some(v), _) => v.draw(out),
-            (None, Some(b)) => b.draw(out),
+            (None, Some(b)) => {
+                // The viewer may have left a picture on screen.
+                crate::picture::hide(out)?;
+                b.draw(out)
+            }
             (None, None) => Ok(()),
         }
     }

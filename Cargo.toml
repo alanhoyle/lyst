@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/alanhoyle/lyst"
 
 [dependencies]
+base64 = "0.22.1"
 bzip2 = "0.6.1"
 # Upgrade once a release after 0.38.0 is out (and 2 weeks old): calamine's
 # main branch fixes malformed files that make 0.38.0 exhaust memory or abort
@@ -36,6 +37,9 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 tar = { version = "0.4.46", default-features = false }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 unicode-width = "0.2.3"
+# Only asks the terminal whether it shows images with the kitty or iTerm
+# protocol; the viewer sends the images itself.
+viuer = "0.11.0"
 zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Only used to signal a preprocessor's process group on Unix.

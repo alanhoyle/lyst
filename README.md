@@ -251,8 +251,11 @@ lists every key.
 
     JPEG, PNG, GIF, WebP, TIFF, BMP and ICO images open as their picture,
     fitted to the screen and drawn with half-block characters (two pixels to
-    a character, in 24-bit color if `COLORTERM` says the terminal has it);
-    `I` switches between the picture and the metadata table. To see such a
+    a character, in 24-bit color if `COLORTERM` says the terminal has it).
+    In a terminal with an image protocol (kitty, Ghostty, iTerm2, WezTerm,
+    Konsole, mintty, rio, Warp) the viewer shows them at full resolution
+    instead; `LYST_GRAPHICS=off` keeps the half blocks. Not inside tmux or
+    screen. `I` switches between the picture and the metadata table. To see such a
     file's bytes instead, give it on standard input: `lyst < photo.jpg`
     shows a hex dump
   - The `=` page describes the table: "R data.frame x: 6 rows × 5 columns",

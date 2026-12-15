@@ -1,5 +1,6 @@
 mod app;
 mod archive;
+mod bgzf;
 mod data;
 mod browser;
 mod compress;

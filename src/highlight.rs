@@ -419,7 +419,7 @@ impl DocHighlighter {
             let ext = Path::new(name).extension().and_then(|e| e.to_str());
             ss.find_syntax_by_extension(name).or_else(|| ss.find_syntax_by_extension(ext?))
         };
-        let by_first_line = || ss.find_syntax_by_first_line(std::str::from_utf8(doc.line(0).1).ok()?);
+        let by_first_line = || ss.find_syntax_by_first_line(std::str::from_utf8(&doc.line(0).1).ok()?);
         let syntax = cfg.force.or_else(by_name).or_else(by_first_line)?;
         if syntax.name == "Plain Text" {
             return None;
@@ -489,7 +489,7 @@ impl DocHighlighter {
         let hl = Highlighter::new(self.theme);
         while c <= chunk {
             let lines = c * STRIDE..((c + 1) * STRIDE).min(doc.line_count());
-            let spans: Vec<Vec<Span>> = lines.map(|l| self.line(&mut ps, &mut hs, &hl, doc.line(l).1)).collect();
+            let spans: Vec<Vec<Span>> = lines.map(|l| self.line(&mut ps, &mut hs, &hl, &doc.line(l).1)).collect();
             self.chunks.insert(c, spans);
             self.checkpoints.insert(c + 1, (ps.clone(), hs.clone()));
             c += 1;

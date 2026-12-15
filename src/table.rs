@@ -291,14 +291,14 @@ impl Format {
     /// The format of a document: from its name, unless its contents say
     /// that's wrong, or else from its contents.
     pub fn for_doc(doc: &Document) -> Option<Format> {
-        let by_name = Format::for_name(&doc.name).filter(|f| f.not.is_empty() || !doc.bytes().starts_with(f.not));
+        let by_name = Format::for_name(&doc.name).filter(|f| f.not.is_empty() || !doc.head(f.not.len()).starts_with(f.not));
         by_name.or_else(|| doc.line(0).1.starts_with(b"# Program:featureCounts").then_some(FEATURECOUNTS))
     }
 
     /// Guesses the separator from the first lines: the one found on the
     /// most lines, preferring a consistent count per line.
     pub fn sniff(doc: &Document) -> Option<Format> {
-        let lines: Vec<&[u8]> = (0..doc.line_count().min(200))
+        let lines: Vec<std::borrow::Cow<[u8]>> = (0..doc.line_count().min(200))
             .map(|i| doc.line(i).1)
             .filter(|l| !l.is_empty() && !l.starts_with(b"#"))
             .take(50)
@@ -438,11 +438,12 @@ impl Table {
     pub fn new(doc: &Document, format: Format, lay: &Lay) -> Self {
         let limit = doc.line_count().min(10_000);
         let header = match format.header {
-            Header::First | Header::Pinned => (0..limit).find(|&i| !format.is_meta(doc.line(i).1)),
+            Header::First | Header::Pinned => (0..limit).find(|&i| !format.is_meta(&doc.line(i).1)),
             Header::Hash => {
                 let mut h = None;
                 for i in 0..limit {
-                    let l = doc.line(i).1;
+                    let text = doc.line(i).1;
+                    let l: &[u8] = &text;
                     if l.starts_with(b"#") && !l.starts_with(b"##") && memchr(format.delim, l).is_some() {
                         h = Some(i);
                     } else if !format.is_meta(l) {
@@ -457,7 +458,8 @@ impl Table {
         // Size the columns from the start of the file; rows seen later can widen them.
         let mut bytes = 0;
         for i in 0..doc.line_count().min(1000) {
-            let l = doc.line(i).1;
+            let text = doc.line(i).1;
+            let l: &[u8] = &text;
             bytes += l.len();
             if bytes > 1 << 20 {
                 break;
@@ -517,7 +519,7 @@ impl Table {
         let from_file = self
             .header
             .filter(|_| self.format.header != Header::Pinned)
-            .map(|h| String::from_utf8_lossy(self.field(doc.line(h).1, k)).trim_start_matches('#').trim().to_string());
+            .map(|h| String::from_utf8_lossy(self.field(&doc.line(h).1, k)).trim_start_matches('#').trim().to_string());
         match from_file {
             Some(name) => (!name.is_empty()).then_some(name),
             None => self.format.names.get(k).map(|n| n.to_string()),
@@ -700,8 +702,8 @@ mod tests {
         let vcf = doc("x.vcf", "##fileformat=VCFv4.2\n##INFO=<x>\n#CHROM\tPOS\tID\nchr1\t100\trs1\n");
         let t = Table::new(&vcf, VCF, &lay);
         assert_eq!(t.header, Some(2));
-        assert_eq!(t.kind(0, vcf.line(0).1), RowKind::Meta);
-        assert_eq!(t.kind(3, vcf.line(3).1), RowKind::Data);
+        assert_eq!(t.kind(0, &vcf.line(0).1), RowKind::Meta);
+        assert_eq!(t.kind(3, &vcf.line(3).1), RowKind::Data);
 
         let bed = doc("x.bed", "track name=x\n#chrom\tstart\tend\nchr1\t1\t5\n");
         assert_eq!(Table::new(&bed, BED, &lay).header, Some(1));
@@ -713,7 +715,7 @@ mod tests {
         let sam = doc("x.sam", "@HD\tVN:1.6\nr1\t0\tchr1\n");
         let t = Table::new(&sam, SAM, &lay);
         assert_eq!(t.header, None);
-        assert_eq!(t.kind(0, sam.line(0).1), RowKind::Meta);
+        assert_eq!(t.kind(0, &sam.line(0).1), RowKind::Meta);
     }
 
     #[test]
@@ -754,7 +756,7 @@ mod tests {
         let psl =
             doc("x.psl", "psLayout version 3\n\nmatch\tmis- \trep.\n\tmatch\tmatch\n---------------------\n20\t0\t0\n");
         let t = Table::new(&psl, PSL, &lay);
-        let kinds: Vec<RowKind> = (0..psl.line_count()).map(|i| t.kind(i, psl.line(i).1)).collect();
+        let kinds: Vec<RowKind> = (0..psl.line_count()).map(|i| t.kind(i, &psl.line(i).1)).collect();
         assert_eq!(kinds[..5], [RowKind::Meta; 5]);
         assert_eq!(kinds[5], RowKind::Data);
     }

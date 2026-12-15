@@ -1,8 +1,8 @@
 # Plan: lazy random access for huge and compressed files
 
 Status: **in progress** (planned November 2026; phase 1 started December
-2026 on the `large-files` branch, with steps 2, 3 and 4 done and step 5
-dropped).
+2026 on the `large-files` branch: steps 1–4 done and step 5 dropped,
+so phase 1 is complete).
 
 ## Problem
 
@@ -56,6 +56,18 @@ it makes huge uncompressed files fast and light.
      otherwise.
    - The whole-file users above switch to `read(range)`, `head(n)`, or
      streaming (`copy_to(writer)` for `cat` mode).
+   **Done** for the interface; every storage type is still contiguous, so
+   `read` and `line` always borrow today:
+   - `Document::bytes` is private to `doc.rs`. Outside it there's `read(range)`,
+     `head(n)`, `line(i)` (a `Cow`) and `copy_to(writer)` for cat mode.
+   - Hex view reads only the screenful it shows.
+   - Search reads each piece through `read`, with 4 bytes of context before
+     it for `\b` and `^`, and finds line breaks in 64 KB windows. Patterns
+     that can match a line break still read the whole text.
+   - Sort keys and `rows::build` hold `Cow`s, borrowed when the line is.
+   - Line counting (`LineIndex`) still scans the slice directly: phase 2
+     gives it a block-by-block path.
+
 2. **Sparse line index.** Record every 1,024th line start instead of every
    line. Line *i* is found by scanning forward from the nearest record with
    `memchr`, at most 1,023 lines. That's about 800 KB for 100 million lines.

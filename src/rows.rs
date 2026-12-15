@@ -5,6 +5,7 @@
 use crate::doc::Document;
 use crate::search::Search;
 use crate::table::Table;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 /// One step applied to the original lines.
@@ -44,23 +45,23 @@ impl Op {
 /// The original line numbers left after applying `ops` in order. A table's
 /// header and metadata lines survive filters and stay above sorted rows.
 pub fn apply(doc: &Document, table: Option<&Table>, ops: &[Op]) -> Result<Vec<usize>, String> {
-    let fixed = |i: usize| table.is_some_and(|t| t.header == Some(i) || t.is_meta(doc.line(i).1));
+    let fixed = |i: usize| table.is_some_and(|t| t.header == Some(i) || t.is_meta(&doc.line(i).1));
     let mut lines: Vec<usize> = (0..doc.line_count()).collect();
     for op in ops {
         match op {
             Op::Filter { pattern, regex, invert } => {
                 let s = Search::new(pattern, *regex)?;
                 let header = table.and_then(|t| t.header);
-                lines.retain(|&i| Some(i) == header || s.is_match(doc.line(i).1) != *invert);
+                lines.retain(|&i| Some(i) == header || s.is_match(&doc.line(i).1) != *invert);
             }
             Op::Sort { col, desc } => {
                 let Some(t) = table else { return Err("Sorting needs table view (D)".into()) };
                 let (mut keep, rows): (Vec<usize>, Vec<usize>) = lines.iter().partition(|&&i| fixed(i));
                 // Each row's field, found once: finding a line by number
                 // scans for it, too slow to do in every comparison.
-                let mut keyed: Vec<(usize, &[u8])> = rows.iter().map(|&i| (i, t.field(doc.line(i).1, *col))).collect();
+                let mut keyed: Vec<(usize, Cow<[u8]>)> = rows.iter().map(|&i| (i, field_of(t, doc.line(i).1, *col))).collect();
                 keyed.sort_by(|a, b| {
-                    let o = compare(a.1, b.1);
+                    let o = compare(&a.1, &b.1);
                     if *desc { o.reverse() } else { o }
                 });
                 keep.extend(keyed.into_iter().map(|(i, _)| i));
@@ -77,16 +78,24 @@ pub fn build(doc: &Document, lines: &[usize]) -> Document {
     // quick, whatever order they're wanted in.
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_unstable_by_key(|&k| lines[k]);
-    let mut text: Vec<&[u8]> = vec![&[]; lines.len()];
+    let mut text: Vec<Cow<[u8]>> = vec![Cow::Borrowed(&[]); lines.len()];
     for k in order {
         text[k] = doc.line(lines[k]).1;
     }
     let mut bytes = Vec::with_capacity(text.iter().map(|l| l.len() + 1).sum());
     for l in text {
-        bytes.extend_from_slice(l);
+        bytes.extend_from_slice(&l);
         bytes.push(b'\n');
     }
     Document::from_bytes(doc.name.clone(), bytes).filtered(doc.filter.clone())
+}
+
+/// Field `col` of a line, borrowed from the document when the line is.
+fn field_of<'a>(t: &Table, line: Cow<'a, [u8]>, col: usize) -> Cow<'a, [u8]> {
+    match line {
+        Cow::Borrowed(l) => Cow::Borrowed(t.field(l, col)),
+        Cow::Owned(l) => Cow::Owned(t.field(&l, col).to_vec()),
+    }
 }
 
 /// Orders table fields: numbers by value, before text; text naturally
@@ -233,7 +242,7 @@ mod tests {
     }
 
     fn texts(doc: &Document, lines: &[usize]) -> Vec<String> {
-        lines.iter().map(|&i| String::from_utf8_lossy(doc.line(i).1).into_owned()).collect()
+        lines.iter().map(|&i| String::from_utf8_lossy(&doc.line(i).1).into_owned()).collect()
     }
 
     #[test]
@@ -301,7 +310,7 @@ mod tests {
 
         let lines = apply(&doc, Some(&t), &ops).unwrap();
         let built = build(&doc, &lines);
-        assert_eq!(built.bytes(), b"#CHROM\tPOS\nchr2\t4\nchr2\t30\n");
+        assert_eq!(&*built.all(), b"#CHROM\tPOS\nchr2\t4\nchr2\t30\n");
         assert_eq!(built.name, "v.vcf");
         assert!(apply(&doc, None, &[Op::Sort { col: 0, desc: false }]).is_err());
     }

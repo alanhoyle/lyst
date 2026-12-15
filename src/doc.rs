@@ -2,6 +2,7 @@
 
 use memmap2::Mmap;
 use std::fs::File;
+use std::borrow::Cow;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -193,12 +194,39 @@ impl Document {
         Ok(d)
     }
 
-    pub fn bytes(&self) -> &[u8] {
+    /// All of the bytes, as one slice: only for this module. Everything
+    /// else reads through `read`, `head`, `line` and `copy_to`, which a
+    /// document whose bytes aren't all in one place (a bgzip file, read a
+    /// block at a time) can serve too.
+    fn bytes(&self) -> &[u8] {
         slice(&self.data)
     }
 
     pub fn len(&self) -> usize {
         self.bytes().len()
+    }
+
+    /// Bytes `range` of the document, cut to its length.
+    pub fn read(&self, range: std::ops::Range<usize>) -> Cow<'_, [u8]> {
+        let data = self.bytes();
+        let end = range.end.min(data.len());
+        Cow::Borrowed(&data[range.start.min(end)..end])
+    }
+
+    /// Every byte, for tests.
+    #[cfg(test)]
+    pub fn all(&self) -> Cow<'_, [u8]> {
+        self.read(0..self.len())
+    }
+
+    /// The first `n` bytes, or all of them if there are fewer.
+    pub fn head(&self, n: usize) -> Cow<'_, [u8]> {
+        self.read(0..n)
+    }
+
+    /// Writes every byte to `out`.
+    pub fn copy_to(&self, out: &mut impl io::Write) -> io::Result<()> {
+        out.write_all(self.bytes())
     }
 
     /// How many lines there are, as far as they've been counted: all of
@@ -248,7 +276,7 @@ impl Document {
     }
 
     /// Returns `(start_offset, content)` for line `i`, without the line terminator.
-    pub fn line(&self, i: usize) -> (usize, &[u8]) {
+    pub fn line(&self, i: usize) -> (usize, Cow<'_, [u8]>) {
         let data = self.bytes();
         let start = self.index.start(data, i);
         let nl = memchr::memchr(b'\n', &data[start..]).map(|p| start + p);
@@ -261,7 +289,7 @@ impl Document {
         if end > start && data[end - 1] == b'\r' {
             end -= 1;
         }
-        (start, &data[start..end])
+        (start, Cow::Borrowed(&data[start..end]))
     }
 
     pub fn line_start(&self, i: usize) -> usize {
@@ -503,28 +531,28 @@ mod tests {
     fn empty_file_has_one_empty_line() {
         let d = doc("");
         assert_eq!(d.line_count(), 1);
-        assert_eq!(d.line(0), (0, &b""[..]));
+        assert_eq!((d.line(0).0, &*d.line(0).1), (0, &b""[..]));
     }
 
     #[test]
     fn trailing_newline_does_not_add_a_line() {
         let d = doc("a\nb\n");
         assert_eq!(d.line_count(), 2);
-        assert_eq!(d.line(1), (2, &b"b"[..]));
+        assert_eq!((d.line(1).0, &*d.line(1).1), (2, &b"b"[..]));
     }
 
     #[test]
     fn crlf_is_stripped() {
         let d = doc("one\r\ntwo\r\n");
-        assert_eq!(d.line(0).1, b"one");
-        assert_eq!(d.line(1).1, b"two");
+        assert_eq!(&*d.line(0).1, b"one");
+        assert_eq!(&*d.line(1).1, b"two");
     }
 
     #[test]
     fn no_trailing_newline() {
         let d = doc("a\nbc");
         assert_eq!(d.line_count(), 2);
-        assert_eq!(d.line(1).1, b"bc");
+        assert_eq!(&*d.line(1).1, b"bc");
         assert_eq!(d.line_of_offset(3), 1);
         assert_eq!(d.line_of_offset(1), 0);
     }
@@ -545,9 +573,9 @@ mod tests {
     fn lone_cr_is_kept_and_empty_lines_count() {
         let d = doc("\r\n\n\rx\n");
         assert_eq!(d.line_count(), 3);
-        assert_eq!(d.line(0).1, b"");
-        assert_eq!(d.line(1).1, b"");
-        assert_eq!(d.line(2).1, b"\rx", "only a CR right before LF is stripped");
+        assert_eq!(&*d.line(0).1, b"");
+        assert_eq!(&*d.line(1).1, b"");
+        assert_eq!(&*d.line(2).1, b"\rx", "only a CR right before LF is stripped");
     }
 
     /// Every line's start, found the simple way.
@@ -583,7 +611,7 @@ mod tests {
         let n = starts.len();
         let jumps = (0..n).map(|i| i * 7919 % n);
         for i in (0..n).chain((0..n).rev()).chain(jumps) {
-            assert_eq!(d.line(i), expect(i), "line {i}");
+            assert_eq!((d.line(i).0, &*d.line(i).1), expect(i), "line {i}");
             assert_eq!(d.line_start(i), starts[i], "start of line {i}");
             assert_eq!(d.line_end(i), starts.get(i + 1).copied().unwrap_or(data.len()), "end of line {i}");
         }
@@ -704,14 +732,14 @@ mod tests {
         write(&path, "a\nbc\nd\n", 1);
         assert_eq!(d.reload().unwrap(), Reload::Appended);
         assert_eq!(d.line_count(), 3);
-        assert_eq!(d.line(1).1, b"bc");
-        assert_eq!(d.line(2).1, b"d");
+        assert_eq!(&*d.line(1).1, b"bc");
+        assert_eq!(&*d.line(2).1, b"d");
 
         // Shrinking rebuilds the index from scratch.
         write(&path, "z", 2);
         assert_eq!(d.reload().unwrap(), Reload::Replaced);
         assert_eq!(d.line_count(), 1);
-        assert_eq!(d.line(0).1, b"z");
+        assert_eq!(&*d.line(0).1, b"z");
 
         // In-memory documents never reload.
         assert_eq!(doc("x").reload().unwrap(), Reload::Unchanged);
@@ -727,14 +755,14 @@ mod tests {
         // Same size, different bytes.
         write(&path, "uno\ndos\n", 1);
         assert_eq!(d.reload().unwrap(), Reload::Replaced);
-        assert_eq!((d.line(0).1, d.line(1).1), (&b"uno"[..], &b"dos"[..]));
+        assert_eq!((&*d.line(0).1, &*d.line(1).1), (&b"uno"[..], &b"dos"[..]));
 
         // Longer, but not an append: the old line starts must not be reused.
         write(&path, "a much longer first line\nb\nc\n", 2);
         assert_eq!(d.reload().unwrap(), Reload::Replaced);
         assert_eq!(d.line_count(), 3);
-        assert_eq!(d.line(0).1, b"a much longer first line");
-        assert_eq!(d.line(2).1, b"c");
+        assert_eq!(&*d.line(0).1, b"a much longer first line");
+        assert_eq!(&*d.line(2).1, b"c");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -754,7 +782,7 @@ mod tests {
         assert_eq!(d.line_count(), 3);
         assert_eq!(d.line(0).1.len(), 400);
         assert_eq!(d.line(1).1.len(), 200);
-        assert_eq!(d.line(2).1, b"more");
+        assert_eq!(&*d.line(2).1, b"more");
         let _ = std::fs::remove_file(&path);
     }
 

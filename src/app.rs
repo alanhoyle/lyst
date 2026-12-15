@@ -411,9 +411,12 @@ fn load_file(p: &Path) -> io::Result<Document> {
             // LESS has -R). Use the original file then, so it stays
             // memory-mapped and keeps follow mode and our own syntax
             // highlighting, which S can toggle.
+            let same = |orig: &Document| {
+                let all = orig.read(0..orig.len());
+                *all == *bytes || (memchr::memchr(0x1b, &bytes).is_some() && encoding::strip_ansi(&bytes) == *all)
+            };
             if let Ok(orig) = Document::open(p)
-                && (orig.bytes() == bytes.as_slice()
-                    || (memchr::memchr(0x1b, &bytes).is_some() && encoding::strip_ansi(&bytes) == orig.bytes()))
+                && same(&orig)
             {
                 return Ok(orig);
             }
@@ -460,7 +463,7 @@ pub fn load_head(p: &Path, max: u64) -> io::Result<Document> {
         // Passed through unchanged, or only colored: the file itself, as in
         // `load_file`.
         let plain = if memchr::memchr(0x1b, &bytes).is_some() { encoding::strip_ansi(&bytes) } else { bytes.clone() };
-        if plain.len() as u64 >= len.min(max) && plain.starts_with(head.bytes()) {
+        if plain.len() as u64 >= len.min(max) && plain.starts_with(&head.read(0..head.len())) {
             return Ok(head);
         }
         let full = bytes.len() >= crate::job::limits().preprocessed;
@@ -1220,7 +1223,8 @@ impl App {
             }
             _ => self.view.top_line,
         };
-        let bytes = self.doc.line(line).1;
+        let text = self.doc.line(line).1;
+        let bytes: &[u8] = &text;
         let bytes = if self.view.ansi { encoding::strip_ansi(bytes) } else { bytes.to_vec() };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         self.flash(format!("Copied line {} ({} characters)", self.orig_line(line) + 1, text.chars().count()));
@@ -1271,7 +1275,7 @@ impl App {
         }
         let lines = doc.line_count();
         row("Lines", if doc.indexed() { lines.to_string() } else { format!("at least {lines} (still counting)") });
-        let sample = &doc.bytes()[..doc.len().min(1 << 20)];
+        let sample = &*doc.head(1 << 20);
         let lf = memchr::memchr_iter(b'\n', sample).count();
         let crlf = memchr::memmem::find_iter(sample, b"\r\n").count();
         row(
@@ -1303,7 +1307,7 @@ impl App {
         let head = path
             .as_deref()
             .and_then(|p| crate::external::file_head(p, HEAD).ok())
-            .unwrap_or_else(|| doc.bytes()[..doc.len().min(HEAD)].to_vec());
+            .unwrap_or_else(|| doc.head(HEAD).into_owned());
         row("MIME type", mime_type(&head));
         if view.ansi {
             row("Colors", "ANSI escapes (C toggles)".into());
@@ -1402,7 +1406,7 @@ impl App {
         if let Some(&n) = self.wrap_cache.get(&i) {
             return n;
         }
-        let cells = self.layout(self.doc.line(i).1, usize::MAX);
+        let cells = self.layout(&self.doc.line(i).1, usize::MAX);
         let n = encoding::wrap_rows(&cells, self.text_width()).len();
         if self.wrap_cache.len() > 50_000 {
             self.wrap_cache.clear();
@@ -1870,13 +1874,12 @@ impl App {
     /// that takes a while it shows progress, and Esc stops it.
     fn search_from(&self, dir: Dir, origin: usize) -> Result<Option<Match>, crate::search::Stopped> {
         let Some(search) = self.search.as_ref() else { return Ok(None) };
-        let data = self.doc.bytes();
-        let len = data.len().max(1);
+        let len = self.doc.len().max(1);
         let mut progress = crate::preprocess::stopper(self.doc.name.clone(), |&at: &usize| format!("Searching, {}%", at * 100 / len));
         let mut stop = |at: usize| progress(&at);
         match dir {
-            Dir::Forward => search.forward_steps(data, origin, &mut stop),
-            Dir::Backward => search.backward_steps(data, origin, &mut stop),
+            Dir::Forward => search.forward_steps(&self.doc, origin, &mut stop),
+            Dir::Backward => search.backward_steps(&self.doc, origin, &mut stop),
         }
     }
 
@@ -1904,7 +1907,8 @@ impl App {
             self.view.row = Some(line);
         }
         if let Some(t) = &self.view.table {
-            let (start, bytes) = self.doc.line(line);
+            let (start, text) = self.doc.line(line);
+            let bytes: &[u8] = &text;
             if t.kind(line, bytes) != RowKind::Meta {
                 let rel = off - start;
                 let cells = t.row_cells(bytes, &|b, m| self.layout(b, m));
@@ -1916,7 +1920,8 @@ impl App {
             }
         }
         if !self.wrap() {
-            let (start, bytes) = self.doc.line(line);
+            let (start, text) = self.doc.line(line);
+            let bytes: &[u8] = &text;
             let rel = off - start;
             let cells: Vec<Cell> = match &self.view.table {
                 Some(t) if t.kind(line, bytes) != RowKind::Meta => {
@@ -2467,7 +2472,8 @@ impl App {
                 y += 1;
                 continue;
             }
-            let (start, bytes) = self.doc.line(line);
+            let (start, text) = self.doc.line(line);
+            let bytes: &[u8] = &text;
             let max = if self.wrap() { usize::MAX } else { hscroll + tw };
             let cells = self.layout(bytes, max);
             let matches = self.row_matches(bytes, start);
@@ -2527,7 +2533,8 @@ impl App {
         {
             let lay = |b: &[u8], m| self.layout(b, m);
             for i in sticky.into_iter().chain(top..(top + body).min(count)) {
-                let bytes = self.doc.line(i).1;
+                let text = self.doc.line(i).1;
+                let bytes: &[u8] = &text;
                 if t.kind(i, bytes) != RowKind::Meta {
                     t.measure(bytes, &lay);
                 }
@@ -2572,7 +2579,8 @@ impl App {
     fn draw_table_row(&self, out: &mut impl Write, t: &Table, line: usize, y: usize) -> io::Result<()> {
         let gw = self.gutter_width();
         let hscroll = self.view.hscroll;
-        let (start, bytes) = self.doc.line(line);
+        let (start, text) = self.doc.line(line);
+        let bytes: &[u8] = &text;
         let matches = self.row_matches(bytes, start);
         let kind = t.kind(line, bytes);
         let cells: Vec<TCell> = if kind == RowKind::Meta {
@@ -2647,17 +2655,19 @@ impl App {
 
     fn draw_hex(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.normalize();
-        let data = self.doc.bytes();
-        let digits = if data.len() > 0xFFFF_FFFF { 12 } else { 8 };
+        let len = self.doc.len();
+        let digits = if len > 0xFFFF_FFFF { 12 } else { 8 };
+        // Only the bytes on screen are read.
         let (vs, ve) = self.visible_range();
-        let matches = self.row_matches(&data[vs..ve], vs);
+        let shown = self.doc.read(vs..ve);
+        let matches = self.row_matches(&shown, vs);
         let enc = self.opts.encoding;
         for y in 0..self.text_rows() {
             let off = (self.view.hex_top + y) * 16;
             let mut p = self.painter();
-            if off < data.len() || (off == 0 && y == 0) {
+            if off < len || (off == 0 && y == 0) {
                 p.text(self.theme.gutter, &format!("{off:0digits$X}  "));
-                let row = &data[off..(off + 16).min(data.len())];
+                let row = shown.get(off - vs..(off + 16).min(ve) - vs).unwrap_or_default();
                 for i in 0..16 {
                     let s = if i < row.len() {
                         self.style_at(&matches, off + i - vs, self.theme.text)
@@ -3321,11 +3331,11 @@ mod tests {
         assert!(a.tick(), "says so once");
         assert!(!a.tick(), "then waits quietly");
         assert!(a.opts.follow);
-        assert_eq!(a.doc.line(0).1, b"old", "still showing what was there");
+        assert_eq!(&*a.doc.line(0).1, b"old", "still showing what was there");
 
         std::fs::write(&path, "new\nlines\n").unwrap();
         assert!(a.tick());
-        assert_eq!((a.doc.line(0).1, a.doc.line(1).1), (&b"new"[..], &b"lines"[..]));
+        assert_eq!((&*a.doc.line(0).1, &*a.doc.line(1).1), (&b"new"[..], &b"lines"[..]));
         assert!(matches!(&a.message, Some((m, false)) if m.contains("is back")));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3397,7 +3407,7 @@ mod tests {
             assert!(screen(&mut a).iter().any(|r| r.contains("project/README.md")));
             a.on_key(code(KeyCode::Enter));
             assert_eq!(a.doc.name, format!("{path}/project/README.md"));
-            assert!(a.doc.bytes().starts_with(b"# Sample files"), "{path}");
+            assert!(a.doc.all().starts_with(b"# Sample files"), "{path}");
             assert!(a.current_path().is_none(), "no path to edit or open elsewhere");
             a.on_key(key('o'));
             assert!(matches!(&a.message, Some((m, true)) if m.starts_with("A file inside an archive")));
@@ -3460,7 +3470,7 @@ mod tests {
         }
         a.on_key(code(KeyCode::Enter));
         assert_eq!(a.doc.name, "samples/study.npz/replicates");
-        assert!(a.doc.bytes().starts_with(b"index\t0\t1\t2\t3\n0, 0\t0\t1\t2\t3\n"));
+        assert!(a.doc.all().starts_with(b"index\t0\t1\t2\t3\n0, 0\t0\t1\t2\t3\n"));
         let dir = std::env::temp_dir().join(format!("lyst-data-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let outer = dir.join("outer.zip");
@@ -3501,7 +3511,7 @@ mod tests {
         let mut a = archive_app(std::path::Path::new("samples/project.tar"));
         a.on_key(code(KeyCode::End));
         a.on_key(code(KeyCode::Enter));
-        assert_eq!(a.doc.bytes(), &sample("variants.vcf")[..]);
+        assert_eq!(&*a.doc.all(), &sample("variants.vcf")[..]);
         a.on_key(key('x'));
 
         // Filtered to one row, Enter opens that entry of the original.
@@ -3512,7 +3522,7 @@ mod tests {
         a.on_key(code(KeyCode::Enter));
         a.on_key(code(KeyCode::Enter));
         assert!(a.doc.name.ends_with("project/data/scores.tsv"), "{}", a.doc.name);
-        assert_eq!(a.doc.bytes(), &sample("scores.tsv")[..]);
+        assert_eq!(&*a.doc.all(), &sample("scores.tsv")[..]);
 
         // A tar.gz stored in a zip: a listing within a listing.
         let dir = std::env::temp_dir().join(format!("lyst-nested-{}", std::process::id()));

@@ -424,7 +424,7 @@ mod tests {
         fs::write(d.join("many.tar"), tar.into_inner().unwrap()).unwrap();
         let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
         let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), false, (40, 10))) else { panic!() };
-        let text = String::from_utf8_lossy(doc.bytes()).into_owned();
+        let text = String::from_utf8_lossy(&doc.all()).into_owned();
         assert!(text.contains("\n# Listing only the first 1000 entries\n"), "{}", &text[..200]);
         assert!(text.contains("f999\n") && !text.contains("f1000"));
     }

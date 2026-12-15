@@ -439,7 +439,7 @@ fn cat(sources: &[Source]) -> ExitCode {
                 if let Some(n) = &d.note {
                     eprintln!("lyst: {}: {n}", describe(s));
                 }
-                if let Err(e) = out.write_all(d.bytes()) {
+                if let Err(e) = d.copy_to(&mut out) {
                     return write_failed(e, code);
                 }
             }

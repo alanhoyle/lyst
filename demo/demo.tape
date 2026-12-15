@@ -17,13 +17,23 @@ Set Theme "Catppuccin Mocha"
 Set TypingSpeed 80ms
 Set PlaybackSpeed 1.0
 
-# Use the freshly built binary, and no LESSOPEN preprocessor, so the
-# recording looks the same on every machine. The samples are copied to a
+# Use the freshly built binary, no LESSOPEN preprocessor, and pictures
+# drawn with half blocks in 24-bit color (VHS's terminal has no image
+# protocol), so the recording looks the same on every machine. The samples are copied to a
 # neutral directory so the status bar doesn't show the recorder's own paths.
 Hide
-Type "export PATH=$PWD/target/release:$PATH LYST_OPEN= PS1='$ '; rm -rf /tmp/lyst-demo; mkdir /tmp/lyst-demo; cp -R samples /tmp/lyst-demo/; cd /tmp/lyst-demo; gzip samples/variants.vcf; clear"
+Type "export PATH=$PWD/target/release:$PATH LYST_OPEN= LYST_GRAPHICS=off COLORTERM=truecolor PS1='$ '; rm -rf /tmp/lyst-demo; mkdir /tmp/lyst-demo; cp -R samples /tmp/lyst-demo/; cd /tmp/lyst-demo; gzip samples/variants.vcf; clear"
 Enter
 Show
+
+# The file browser's wide view: names in columns (F4 switches; VHS can't
+# send it safely, so the option starts it).
+Type "lyst --wide samples"
+Sleep 400ms
+Enter
+Sleep 2.5s
+Type "q"
+Sleep 600ms
 
 # File browser
 Type "lyst samples"
@@ -34,6 +44,30 @@ Down
 Sleep 400ms
 Down
 Sleep 600ms
+
+# P shows the selected file beside the list: highlighted code, a table,
+# a picture. (An arrow ends the / jump.)
+Type "P"
+Sleep 1.5s
+Type "/peaks.r"
+Sleep 2s
+Down
+Sleep 2s
+Down
+Sleep 2.5s
+
+# Enter shows the picture full screen; I switches to its metadata (EXIF,
+# GPS) and back.
+Enter
+Sleep 3s
+Type "I"
+Sleep 2.5s
+Type "I"
+Sleep 1s
+Type "x"
+Sleep 800ms
+Type "P"
+Sleep 800ms
 
 # / then the start of a name jumps to people.csv; Enter opens it as a table.
 Type "/peo"

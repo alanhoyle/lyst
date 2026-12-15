@@ -14,7 +14,7 @@ turned to AI tools to build my own.
 > with an automated test suite, and built and tested on Linux, macOS and
 > Windows.
 
-![lyst browsing the sample files: a CSV in table view, sorted; a gzipped VCF filtered and sorted; an Excel workbook's sheet and a BAM file as tables; Rust syntax highlighting and the hex view; then a VCF opened from inside a tar.gz](demo/lyst.gif)
+![lyst browsing the sample files: the browser's wide view and preview pane, a picture and its EXIF details, a CSV in table view, sorted; a gzipped VCF filtered and sorted; an Excel workbook's sheet and a BAM file as tables; Rust syntax highlighting and the hex view; then a VCF opened from inside a tar.gz](demo/lyst.gif)
 
 ## Install
 

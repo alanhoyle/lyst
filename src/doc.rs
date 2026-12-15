@@ -13,14 +13,90 @@ enum Data {
     Owned(Vec<u8>),
     /// A table converted from a data file, kept for reopening.
     Shared(std::sync::Arc<[u8]>),
+    /// A bgzip file, decompressed a block at a time as it's read.
+    Bgzf(crate::bgzf::Bgzf),
 }
 
-fn slice(d: &Data) -> &[u8] {
-    match d {
-        Data::Mapped(m) => &m[..],
-        Data::MappedRange(m, r) => &m[r.clone()],
-        Data::Owned(v) => v,
-        Data::Shared(b) => b,
+impl Data {
+    /// All of the bytes, if they're in one place.
+    fn slice(&self) -> Option<&[u8]> {
+        match self {
+            Data::Mapped(m) => Some(&m[..]),
+            Data::MappedRange(m, r) => Some(&m[r.clone()]),
+            Data::Owned(v) => Some(v),
+            Data::Shared(b) => Some(b),
+            Data::Bgzf(_) => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Data::Bgzf(g) => g.len(),
+            d => d.slice().map_or(0, <[u8]>::len),
+        }
+    }
+
+    /// Bytes `range`, cut to the length.
+    fn read(&self, range: std::ops::Range<usize>) -> Cow<'_, [u8]> {
+        match self {
+            Data::Bgzf(g) => g.read(range),
+            d => {
+                let data = d.slice().unwrap_or_default();
+                let end = range.end.min(data.len());
+                Cow::Borrowed(&data[range.start.min(end)..end])
+            }
+        }
+    }
+
+    /// Hands `f` bytes `range` (cut to the length) in pieces, each with
+    /// its offset, until it says it's done: in one piece if they're in one
+    /// place, otherwise a bgzip block at a time, kept if `keep`.
+    fn walk(&self, range: std::ops::Range<usize>, keep: bool, mut f: impl FnMut(usize, &[u8]) -> bool) {
+        let end = range.end.min(self.len());
+        let mut at = range.start.min(end);
+        match self {
+            Data::Bgzf(g) => {
+                while at < end {
+                    let Some((start, text)) = g.block_at(at, keep) else { return };
+                    let stop = (end - start).min(text.len());
+                    if f(at, &text[at - start..stop]) {
+                        return;
+                    }
+                    at = start + stop;
+                }
+            }
+            d => {
+                if at < end {
+                    f(at, &d.slice().unwrap_or_default()[at..end]);
+                }
+            }
+        }
+    }
+
+    /// Where the `n`th line break at or after `from` is, counting from 0.
+    fn nth_break(&self, from: usize, mut n: usize) -> Option<usize> {
+        let mut found = None;
+        self.walk(from..usize::MAX, true, |at, piece| {
+            for p in memchr::memchr_iter(b'\n', piece) {
+                if n == 0 {
+                    found = Some(at + p);
+                    return true;
+                }
+                n -= 1;
+            }
+            false
+        });
+        found
+    }
+
+    /// How many line breaks there are in `range`.
+    fn count_breaks(&self, range: std::ops::Range<usize>) -> usize {
+        let mut count = 0;
+        self.walk(range, true, |_, piece| {
+            count += memchr::memchr_iter(b'\n', piece).count();
+            false
+        });
+        count
     }
 }
 
@@ -129,7 +205,8 @@ impl Document {
             stamp: None,
         };
         d.index_start();
-        d.stamp = std::fs::metadata(path).ok().map(|m| Stamp::new(&m, d.bytes()));
+        let bytes = d.data.slice().unwrap_or_default();
+        d.stamp = std::fs::metadata(path).ok().map(|m| Stamp::new(&m, bytes));
         Ok(d)
     }
 
@@ -170,6 +247,24 @@ impl Document {
         d
     }
 
+    /// A bgzip file, read a block at a time. It isn't reloaded or followed.
+    pub fn from_bgzf(name: impl Into<String>, g: crate::bgzf::Bgzf) -> Self {
+        let mut d = Document::from_bytes(name, Vec::new());
+        d.note = g.note.clone();
+        d.data = Data::Bgzf(g);
+        d.index = LineIndex::new();
+        d.index_start();
+        d
+    }
+
+    /// The bgzip file this reads, if it is one.
+    pub fn bgzf(&self) -> Option<&crate::bgzf::Bgzf> {
+        match &self.data {
+            Data::Bgzf(g) => Some(g),
+            _ => None,
+        }
+    }
+
     /// Bytes `start..start + len` of the file at `path`, as a document of
     /// their own (a file inside a tar). It isn't reloaded or followed.
     pub fn open_range(name: impl Into<String>, path: &Path, start: u64, len: u64) -> io::Result<Self> {
@@ -194,23 +289,14 @@ impl Document {
         Ok(d)
     }
 
-    /// All of the bytes, as one slice: only for this module. Everything
-    /// else reads through `read`, `head`, `line` and `copy_to`, which a
-    /// document whose bytes aren't all in one place (a bgzip file, read a
-    /// block at a time) can serve too.
-    fn bytes(&self) -> &[u8] {
-        slice(&self.data)
-    }
-
     pub fn len(&self) -> usize {
-        self.bytes().len()
+        self.data.len()
     }
 
-    /// Bytes `range` of the document, cut to its length.
+    /// Bytes `range` of the document, cut to its length. Borrowed unless
+    /// the bytes aren't all in one place (a bgzip file).
     pub fn read(&self, range: std::ops::Range<usize>) -> Cow<'_, [u8]> {
-        let data = self.bytes();
-        let end = range.end.min(data.len());
-        Cow::Borrowed(&data[range.start.min(end)..end])
+        self.data.read(range)
     }
 
     /// Every byte, for tests.
@@ -226,7 +312,10 @@ impl Document {
 
     /// Writes every byte to `out`.
     pub fn copy_to(&self, out: &mut impl io::Write) -> io::Result<()> {
-        out.write_all(self.bytes())
+        match &self.data {
+            Data::Bgzf(g) => g.copy_to(out),
+            d => out.write_all(d.slice().unwrap_or_default()),
+        }
     }
 
     /// How many lines there are, as far as they've been counted: all of
@@ -277,38 +366,42 @@ impl Document {
 
     /// Returns `(start_offset, content)` for line `i`, without the line terminator.
     pub fn line(&self, i: usize) -> (usize, Cow<'_, [u8]>) {
-        let data = self.bytes();
-        let start = self.index.start(data, i);
-        let nl = memchr::memchr(b'\n', &data[start..]).map(|p| start + p);
+        let start = self.index.start(&self.data, i);
+        let nl = self.data.nth_break(start, 0);
         if let Some(nl) = nl.filter(|_| i + 1 < self.index.count) {
             // The next line starts after this one's newline: remember it, so
             // reading lines in order never scans back.
             self.index.cursor.set((i + 1, nl + 1));
         }
-        let mut end = nl.unwrap_or(data.len());
-        if end > start && data[end - 1] == b'\r' {
-            end -= 1;
-        }
-        (start, Cow::Borrowed(&data[start..end]))
+        let text = self.data.read(start..nl.unwrap_or(usize::MAX));
+        let text = match text {
+            Cow::Borrowed(t) => Cow::Borrowed(t.strip_suffix(b"\r").unwrap_or(t)),
+            Cow::Owned(mut t) => {
+                if t.last() == Some(&b'\r') {
+                    t.pop();
+                }
+                Cow::Owned(t)
+            }
+        };
+        (start, text)
     }
 
     pub fn line_start(&self, i: usize) -> usize {
-        self.index.start(self.bytes(), i)
+        self.index.start(&self.data, i)
     }
 
     /// Offset one past the end of line `i`, including its terminator.
     pub fn line_end(&self, i: usize) -> usize {
         if i + 1 < self.index.count {
-            return self.index.start(self.bytes(), i + 1);
+            return self.index.start(&self.data, i + 1);
         }
-        let (data, start) = (self.bytes(), self.line_start(i));
-        memchr::memchr(b'\n', &data[start.min(data.len())..]).map_or(data.len(), |p| start + p + 1)
+        self.data.nth_break(self.line_start(i), 0).map_or(self.len(), |p| p + 1)
     }
 
     /// Index of the line containing byte `off`. Past the lines counted so
     /// far, the last one counted.
     pub fn line_of_offset(&self, off: usize) -> usize {
-        self.index.line_of(self.bytes(), off)
+        self.index.line_of(&self.data, off)
     }
 
     pub fn filtered(mut self, filter: Option<String>) -> Self {
@@ -318,8 +411,7 @@ impl Document {
 
     /// True if the start of the file contains ANSI escape sequences (CSI).
     pub fn has_ansi(&self) -> bool {
-        let d = self.bytes();
-        memchr::memmem::find(&d[..d.len().min(64 * 1024)], b"\x1b[").is_some()
+        memchr::memmem::find(&self.head(64 * 1024), b"\x1b[").is_some()
     }
 
     /// Heuristic: a NUL byte near the start means this is binary.
@@ -327,8 +419,7 @@ impl Document {
         if self.has_ansi() {
             return false;
         }
-        let d = self.bytes();
-        memchr::memchr(0, &d[..d.len().min(8192)]).is_some()
+        memchr::memchr(0, &self.head(8192)).is_some()
     }
 
     /// Re-reads the file if it changed, and says how.
@@ -341,9 +432,9 @@ impl Document {
             return Ok(Reload::Unchanged);
         }
         let data = load(&path)?;
-        let same_ends = stamp.appended_to(&meta, slice(&data));
+        let same_ends = stamp.appended_to(&meta, data.slice().unwrap_or_default());
         self.data = data;
-        self.stamp = Some(Stamp::new(&meta, self.bytes()));
+        self.stamp = Some(Stamp::new(&meta, self.data.slice().unwrap_or_default()));
         if self.len() > VERIFY_LIMIT {
             if same_ends {
                 // Too big to re-index on every change: trust the samples,
@@ -360,19 +451,19 @@ impl Document {
         // still one (a line break changed in the middle means it wasn't):
         // the same first lines, starting at the same places.
         let old = std::mem::replace(&mut self.index, LineIndex::new());
-        let prefix = self.index.extend(slice(&self.data), usize::MAX, Some(old.count));
+        let prefix = self.index.extend(&self.data, usize::MAX, Some(old.count));
         Ok(if same_ends && prefix == Some(old.hash) { Reload::Appended } else { Reload::Replaced })
     }
 
     /// Counts the lines in the first `FIRST` bytes: all of a small
     /// document's, and enough of a large one's to show it.
     fn index_start(&mut self) {
-        self.index.extend(slice(&self.data), FIRST, None);
+        self.index.extend(&self.data, FIRST, None);
     }
 
     /// Counts the lines in the next `PIECE` bytes.
     fn index_piece(&mut self) {
-        self.index.extend(slice(&self.data), PIECE, None);
+        self.index.extend(&self.data, PIECE, None);
     }
 }
 
@@ -436,33 +527,36 @@ impl LineIndex {
     /// Counts the lines in the next `budget` bytes of `data` not yet looked
     /// through. Returns the hash as it was when `watch` lines were counted,
     /// if that many were.
-    fn extend(&mut self, data: &[u8], budget: usize, watch: Option<usize>) -> Option<u64> {
+    fn extend(&mut self, data: &Data, budget: usize, watch: Option<usize>) -> Option<u64> {
         let len = data.len();
         let from = self.scanned.min(len);
         let end = from.saturating_add(budget).min(len);
         let mut seen = (watch == Some(self.count)).then_some(self.hash);
-        for p in memchr::memchr_iter(b'\n', &data[from..end]) {
-            let start = from + p + 1;
-            if start >= len {
-                break;
+        data.walk(from..end, false, |at, piece| {
+            for p in memchr::memchr_iter(b'\n', piece) {
+                let start = at + p + 1;
+                if start >= len {
+                    break;
+                }
+                if self.count.is_multiple_of(STRIDE) {
+                    self.marks.push(start);
+                }
+                self.count += 1;
+                self.last = start;
+                self.hash = mix(self.hash, start);
+                if watch == Some(self.count) {
+                    seen = Some(self.hash);
+                }
             }
-            if self.count.is_multiple_of(STRIDE) {
-                self.marks.push(start);
-            }
-            self.count += 1;
-            self.last = start;
-            self.hash = mix(self.hash, start);
-            if watch == Some(self.count) {
-                seen = Some(self.hash);
-            }
-        }
+            false
+        });
         self.scanned = end;
         self.done = end == len;
         seen
     }
 
     /// Where line `i` starts.
-    fn start(&self, data: &[u8], i: usize) -> usize {
+    fn start(&self, data: &Data, i: usize) -> usize {
         if i + 1 >= self.count {
             return if i + 1 == self.count { self.last } else { data.len() };
         }
@@ -473,17 +567,17 @@ impl LineIndex {
         };
         let start = match i - line {
             0 => pos,
-            n => memchr::memchr_iter(b'\n', &data[pos..]).nth(n - 1).map_or(data.len(), |p| pos + p + 1),
+            n => data.nth_break(pos, n - 1).map_or(data.len(), |p| p + 1),
         };
         self.cursor.set((i, start));
         start
     }
 
     /// The line byte `off` is in. A line break belongs to the line it ends.
-    fn line_of(&self, data: &[u8], off: usize) -> usize {
+    fn line_of(&self, data: &Data, off: usize) -> usize {
         let k = self.marks.partition_point(|&m| m <= off).saturating_sub(1);
-        let from = self.marks[k];
-        let breaks = memchr::memchr_iter(b'\n', &data[from.min(data.len())..off.min(data.len())]).count();
+        let (from, len) = (self.marks[k], data.len());
+        let breaks = data.count_breaks(from.min(len)..off.min(len));
         (k * STRIDE + breaks).min(self.count - 1)
     }
 }
@@ -599,7 +693,7 @@ mod tests {
 
     /// Checks every way of finding lines against the full list of starts.
     fn check_against_full_index(d: &Document) {
-        let data = d.bytes();
+        let data = &*d.all();
         let starts = all_starts(data);
         assert_eq!(d.line_count(), starts.len());
         let expect = |i: usize| {
@@ -627,6 +721,49 @@ mod tests {
                 check_against_full_index(&Document::from_bytes("t", many_lines(n, trailing)));
             }
         }
+    }
+
+    fn bgzip_doc(text: &[u8], block: usize) -> Document {
+        let packed = crate::bgzf::tests::bgzip(text, block);
+        Document::from_bgzf("t.gz", crate::bgzf::Bgzf::new(crate::bgzf::Packed::Owned(packed), &mut |_| false).unwrap())
+    }
+
+    #[test]
+    fn bgzip_documents_find_lines_as_others_do() {
+        for n in [1, STRIDE + 1, 3 * STRIDE + 17] {
+            for trailing in [true, false] {
+                // Blocks smaller than a line, about the size of the
+                // window, and as large as bgzip makes them.
+                for block in [1000, 0xff00] {
+                    check_against_full_index(&bgzip_doc(&many_lines(n, trailing), block));
+                }
+            }
+        }
+        // Blocks smaller than a line.
+        check_against_full_index(&bgzip_doc(&many_lines(60, false), 3));
+        // A CRLF split between blocks.
+        let d = bgzip_doc(b"one\r\ntwo\r\n", 4);
+        assert_eq!((&*d.line(0).1, &*d.line(1).1), (&b"one"[..], &b"two"[..]));
+        let mut out = Vec::new();
+        d.copy_to(&mut out).unwrap();
+        assert_eq!(out, b"one\r\ntwo\r\n");
+        assert!(bgzip_doc(b"\x1b[1mbold\x1b[0m\n", 3).has_ansi());
+        assert!(bgzip_doc(b"ELF\0\x01", 2).looks_binary());
+    }
+
+    #[test]
+    fn large_bgzip_documents_are_counted_without_filling_the_cache() {
+        let text = many_lines(5_000_000, true);
+        let starts = all_starts(&text);
+        let mut d = bgzip_doc(&text, 0xff00);
+        assert!(!d.indexed() && d.indexed_bytes() == FIRST);
+        while !d.index_for(std::time::Duration::from_millis(20)) {}
+        assert_eq!(d.line_count(), starts.len());
+        for i in (0..starts.len()).step_by(99_991).chain([starts.len() - 1]) {
+            assert_eq!(d.line_start(i), starts[i], "line {i}");
+        }
+        let near = d.line_of_offset(text.len() / 2);
+        assert_eq!(near, starts.partition_point(|&s| s <= text.len() / 2) - 1);
     }
 
     #[test]
@@ -666,13 +803,13 @@ mod tests {
         // A huge file that grew (past VERIFY_LIMIT) counts on from its last
         // line: the line break that ended the old bytes starts a line now.
         let mut idx = LineIndex::new();
-        idx.extend(b"a\n", usize::MAX, None);
+        idx.extend(&Data::Owned(b"a\n".to_vec()), usize::MAX, None);
         assert_eq!((idx.count, idx.done), (1, true));
         idx.grew();
-        let data = b"a\nb\nc";
-        idx.extend(data, usize::MAX, None);
+        let data = Data::Owned(b"a\nb\nc".to_vec());
+        idx.extend(&data, usize::MAX, None);
         assert_eq!((idx.count, idx.done), (3, true));
-        assert_eq!((idx.start(data, 1), idx.start(data, 2)), (2, 4));
+        assert_eq!((idx.start(&data, 1), idx.start(&data, 2)), (2, 4));
     }
 
     #[test]

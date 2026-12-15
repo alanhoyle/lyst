@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read};
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Decompressed blocks kept: 16 MB of text, at 64 KB a block.
 const CACHED: usize = 256;
@@ -54,7 +54,7 @@ pub struct Bgzf {
     /// damaged part way.
     pub note: Option<String>,
     /// Blocks decompressed lately, by index, and the order they came in.
-    cache: RefCell<(HashMap<usize, Rc<Vec<u8>>>, VecDeque<usize>)>,
+    cache: RefCell<(HashMap<usize, Arc<Vec<u8>>>, VecDeque<usize>)>,
 }
 
 impl Bgzf {
@@ -115,13 +115,23 @@ impl Bgzf {
         let mut k = self.blocks.partition_point(|b| b.plain <= start).saturating_sub(1);
         while out.len() < end - start {
             let b = self.blocks[k];
-            let text = self.block(k);
+            let text = self.block(k, true);
             let from = (start + out.len()) - b.plain;
             let to = (end - b.plain).min(text.len());
             out.extend_from_slice(&text[from..to]);
             k += 1;
         }
         Cow::Owned(out)
+    }
+
+    /// The block holding byte `off` of the text: where it starts, and its
+    /// text, kept if `keep`. None past the end.
+    pub fn block_at(&self, off: usize, keep: bool) -> Option<(usize, Arc<Vec<u8>>)> {
+        if off >= self.len {
+            return None;
+        }
+        let k = self.blocks.partition_point(|b| b.plain <= off) - 1;
+        Some((self.blocks[k].plain, self.block(k, keep)))
     }
 
     /// Writes all of the text to `out`, a block at a time.
@@ -132,13 +142,16 @@ impl Bgzf {
         Ok(())
     }
 
-    /// Block `k`'s text, from the cache or decompressed.
-    fn block(&self, k: usize) -> Rc<Vec<u8>> {
+    /// Block `k`'s text, from the cache or decompressed, and kept if `keep`.
+    fn block(&self, k: usize, keep: bool) -> Arc<Vec<u8>> {
         let mut cache = self.cache.borrow_mut();
         if let Some(b) = cache.0.get(&k) {
             return b.clone();
         }
-        let text = Rc::new(self.decompress(k));
+        let text = Arc::new(self.decompress(k));
+        if !keep {
+            return text;
+        }
         if cache.1.len() >= CACHED
             && let Some(old) = cache.1.pop_front()
         {
@@ -238,6 +251,13 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(&*g.read(text.len()..text.len() + 9), b"");
+        // Blocks looked at in passing aren't kept.
+        let kept = g.cache.borrow().0.len();
+        g.cache.borrow_mut().0.clear();
+        let (start, b) = g.block_at(10, false).unwrap();
+        assert_eq!((start, &b[..]), (7, &text[7..14]));
+        assert!(g.block_at(text.len(), true).is_none());
+        assert!(kept > 0 && g.cache.borrow().0.is_empty());
         let mut out = Vec::new();
         g.copy_to(&mut out).unwrap();
         assert_eq!(out, text);
@@ -323,5 +343,20 @@ pub(crate) mod tests {
         g.copy_to(&mut out).unwrap();
         eprintln!("all decompressed in {:?}", t.elapsed());
         assert!(out == plain);
+
+        // As a document: lines counted, and lines found all over.
+        let t = std::time::Instant::now();
+        let mut d = crate::doc::Document::from_bgzf("t.gz", g);
+        eprintln!("first screen counted in {:?}", t.elapsed());
+        while !d.index_for(std::time::Duration::from_millis(15)) {}
+        eprintln!("all {} lines counted in {:?}", d.line_count(), t.elapsed());
+        let t = std::time::Instant::now();
+        let n = d.line_count();
+        for k in 0..10_000 {
+            let i = k * 7919 % n;
+            let (start, text) = d.line(i);
+            assert!(*text == plain[start..start + text.len()], "line {i}");
+        }
+        eprintln!("10,000 lines here and there in {:?}", t.elapsed());
     }
 }

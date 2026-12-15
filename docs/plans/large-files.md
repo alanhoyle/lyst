@@ -1,6 +1,7 @@
 # Plan: lazy random access for huge and compressed files
 
-Status: **deferred** (planned November 2026, not started).
+Status: **in progress** (planned November 2026; phase 1 started December
+2026 on the `large-files` branch, with step 2 done).
 
 ## Problem
 
@@ -57,6 +58,16 @@ it makes huge uncompressed files fast and light.
 2. **Sparse line index.** Record every 1,024th line start instead of every
    line. Line *i* is found by scanning forward from the nearest record with
    `memchr`, at most 1,023 lines. That's about 800 KB for 100 million lines.
+   **Done** (`LineIndex` in `src/doc.rs`):
+   - It remembers the last line found, so reading lines in order costs
+     nothing extra.
+   - Follow mode's "was it only appended?" check compares a hash of the old
+     line starts instead of the full list.
+   - Sort now extracts each row's key once, and `rows::build` reads lines
+     in file order, since every lookup by line number is a scan.
+   - On a 1 GB, 20-million-line VCF: peak memory 174 MB → 51 MB, open time
+     unchanged (0.18 s with the file cached), sort 58 s → 15 s,
+     filter 0.25 s → 0.37 s.
 3. **Background indexing.** The first screen appears as soon as its lines
    are indexed.
    - The status bar shows "Line 12 of ≥ 3,400,000…" until counting

@@ -55,12 +55,15 @@ pub fn apply(doc: &Document, table: Option<&Table>, ops: &[Op]) -> Result<Vec<us
             }
             Op::Sort { col, desc } => {
                 let Some(t) = table else { return Err("Sorting needs table view (D)".into()) };
-                let (mut keep, mut rows): (Vec<usize>, Vec<usize>) = lines.iter().partition(|&&i| fixed(i));
-                rows.sort_by(|&a, &b| {
-                    let o = compare(t.field(doc.line(a).1, *col), t.field(doc.line(b).1, *col));
+                let (mut keep, rows): (Vec<usize>, Vec<usize>) = lines.iter().partition(|&&i| fixed(i));
+                // Each row's field, found once: finding a line by number
+                // scans for it, too slow to do in every comparison.
+                let mut keyed: Vec<(usize, &[u8])> = rows.iter().map(|&i| (i, t.field(doc.line(i).1, *col))).collect();
+                keyed.sort_by(|a, b| {
+                    let o = compare(a.1, b.1);
                     if *desc { o.reverse() } else { o }
                 });
-                keep.extend(rows);
+                keep.extend(keyed.into_iter().map(|(i, _)| i));
                 lines = keep;
             }
         }
@@ -70,9 +73,17 @@ pub fn apply(doc: &Document, table: Option<&Table>, ops: &[Op]) -> Result<Vec<us
 
 /// A document of the given original lines, in order.
 pub fn build(doc: &Document, lines: &[usize]) -> Document {
-    let mut bytes = Vec::with_capacity(lines.iter().map(|&i| doc.line(i).1.len() + 1).sum());
-    for &i in lines {
-        bytes.extend_from_slice(doc.line(i).1);
+    // The lines are found in the order they're in the file, which is
+    // quick, whatever order they're wanted in.
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_unstable_by_key(|&k| lines[k]);
+    let mut text: Vec<&[u8]> = vec![&[]; lines.len()];
+    for k in order {
+        text[k] = doc.line(lines[k]).1;
+    }
+    let mut bytes = Vec::with_capacity(text.iter().map(|l| l.len() + 1).sum());
+    for l in text {
+        bytes.extend_from_slice(l);
         bytes.push(b'\n');
     }
     Document::from_bytes(doc.name.clone(), bytes).filtered(doc.filter.clone())

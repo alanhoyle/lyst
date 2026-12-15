@@ -41,8 +41,8 @@ pub struct Document {
     pub compressed: Option<(crate::compress::Codec, u64)>,
     path: Option<PathBuf>,
     data: Data,
-    /// Byte offset of the start of every line. Always contains at least `0`.
-    line_starts: Vec<usize>,
+    /// Where its lines start.
+    index: LineIndex,
     /// What the file looked like when last read, to tell in follow mode
     /// whether it grew, was rewritten or was replaced.
     stamp: Option<Stamp>,
@@ -124,7 +124,7 @@ impl Document {
             compressed: None,
             path: Some(path.to_owned()),
             data,
-            line_starts: vec![0],
+            index: LineIndex::new(),
             stamp: None,
         };
         d.index_from(0);
@@ -142,7 +142,7 @@ impl Document {
             compressed: None,
             path: None,
             data: Data::Owned(bytes),
-            line_starts: vec![0],
+            index: LineIndex::new(),
             stamp: None,
         };
         d.index_from(0);
@@ -162,7 +162,7 @@ impl Document {
     pub fn from_table(name: impl Into<String>, t: &crate::data::Table) -> Self {
         let mut d = Document::from_bytes(name, Vec::new());
         d.data = Data::Shared(t.text.clone());
-        d.line_starts = vec![0];
+        d.index = LineIndex::new();
         d.index_from(0);
         d.table = Some((t.format.unwrap_or_else(|| crate::table::Format::data(t.label)), t.about.clone()));
         d.note = t.note.clone();
@@ -188,7 +188,7 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, line_starts: vec![0], stamp: None };
+        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None };
         d.index_from(0);
         Ok(d)
     }
@@ -202,17 +202,23 @@ impl Document {
     }
 
     pub fn line_count(&self) -> usize {
-        self.line_starts.len()
+        self.index.count
     }
 
     /// Returns `(start_offset, content)` for line `i`, without the line terminator.
     pub fn line(&self, i: usize) -> (usize, &[u8]) {
         let data = self.bytes();
-        let start = self.line_starts[i];
-        let mut end = match self.line_starts.get(i + 1) {
-            Some(&next) => next - 1,
-            None if data.last() == Some(&b'\n') => data.len() - 1,
-            None => data.len(),
+        let start = self.index.start(data, i);
+        let mut end = if i + 1 < self.index.count {
+            // The next line starts after this one's newline: remember it, so
+            // reading lines in order never scans back.
+            let nl = start + memchr::memchr(b'\n', &data[start..]).unwrap_or(data.len() - start);
+            self.index.cursor.set((i + 1, nl + 1));
+            nl
+        } else if data.last() == Some(&b'\n') {
+            data.len() - 1
+        } else {
+            data.len()
         };
         if end > start && data[end - 1] == b'\r' {
             end -= 1;
@@ -221,17 +227,17 @@ impl Document {
     }
 
     pub fn line_start(&self, i: usize) -> usize {
-        self.line_starts[i]
+        self.index.start(self.bytes(), i)
     }
 
     /// Offset one past the end of line `i`, including its terminator.
     pub fn line_end(&self, i: usize) -> usize {
-        self.line_starts.get(i + 1).copied().unwrap_or(self.len())
+        if i + 1 < self.index.count { self.index.start(self.bytes(), i + 1) } else { self.len() }
     }
 
     /// Index of the line containing byte `off`.
     pub fn line_of_offset(&self, off: usize) -> usize {
-        self.line_starts.partition_point(|&s| s <= off).saturating_sub(1)
+        self.index.line_of(self.bytes(), off)
     }
 
     pub fn filtered(mut self, filter: Option<String>) -> Self {
@@ -270,26 +276,108 @@ impl Document {
         if same_ends && self.len() > VERIFY_LIMIT {
             // Too big to re-index on every change: trust the samples, keep
             // the line starts and rescan from the last one.
-            let last = *self.line_starts.last().unwrap();
+            let last = self.index.last;
             self.index_from(last);
             return Ok(Reload::Appended);
         }
         // Index afresh. It was an append only if every old line start is
-        // still one (a line break changed in the middle means it wasn't).
-        let old = std::mem::replace(&mut self.line_starts, vec![0]);
-        self.index_from(0);
-        Ok(if same_ends && self.line_starts.starts_with(&old) { Reload::Appended } else { Reload::Replaced })
+        // still one (a line break changed in the middle means it wasn't):
+        // the same first lines, starting at the same places.
+        let old = std::mem::replace(&mut self.index, LineIndex::new());
+        let prefix = self.index.extend(slice(&self.data), 0, Some(old.count));
+        Ok(if same_ends && prefix == Some(old.hash) { Reload::Appended } else { Reload::Replaced })
     }
 
+    /// Indexes the lines after the one starting at `start`, the last
+    /// indexed.
     fn index_from(&mut self, start: usize) {
-        let data = slice(&self.data);
-        let len = data.len();
-        self.line_starts.extend(
-            memchr::memchr_iter(b'\n', &data[start..])
-                .map(|p| start + p + 1)
-                .filter(|&s| s < len),
-        );
+        self.index.extend(slice(&self.data), start, None);
     }
+}
+
+/// Lines indexed in this many: the start of every `STRIDE`th line is kept,
+/// and a line between two is found by scanning from the one before it.
+const STRIDE: usize = 1024;
+
+/// Where a document's lines start, in about one byte per hundred lines:
+/// only every `STRIDE`th start is kept. A line between two is found by
+/// scanning for line breaks from the one before it, at most `STRIDE - 1`
+/// lines, and the last line found is remembered, so reading lines in
+/// order costs no more than reading the text.
+struct LineIndex {
+    /// The start of line `k × STRIDE`, for each `k`.
+    marks: Vec<usize>,
+    /// How many lines there are: always at least one.
+    count: usize,
+    /// Where the last line starts.
+    last: usize,
+    /// A hash of every line's start, to tell whether a file that grew
+    /// still has the lines it had.
+    hash: u64,
+    /// A line and where it starts, found last.
+    cursor: std::cell::Cell<(usize, usize)>,
+}
+
+impl LineIndex {
+    /// The index of an empty document: one line, starting at 0.
+    fn new() -> Self {
+        LineIndex { marks: vec![0], count: 1, last: 0, hash: mix(0, 0), cursor: std::cell::Cell::new((0, 0)) }
+    }
+
+    /// Indexes the lines of `data` after the one starting at `from`, the
+    /// last indexed. Returns the hash as it was when `watch` lines were
+    /// indexed, if that many were.
+    fn extend(&mut self, data: &[u8], from: usize, watch: Option<usize>) -> Option<u64> {
+        let len = data.len();
+        let mut seen = (watch == Some(self.count)).then_some(self.hash);
+        for p in memchr::memchr_iter(b'\n', &data[from..]) {
+            let start = from + p + 1;
+            if start >= len {
+                break;
+            }
+            if self.count.is_multiple_of(STRIDE) {
+                self.marks.push(start);
+            }
+            self.count += 1;
+            self.last = start;
+            self.hash = mix(self.hash, start);
+            if watch == Some(self.count) {
+                seen = Some(self.hash);
+            }
+        }
+        seen
+    }
+
+    /// Where line `i` starts.
+    fn start(&self, data: &[u8], i: usize) -> usize {
+        if i + 1 >= self.count {
+            return if i + 1 == self.count { self.last } else { data.len() };
+        }
+        let mark = i / STRIDE * STRIDE;
+        let (line, pos) = match self.cursor.get() {
+            (line, pos) if line <= i && line >= mark => (line, pos),
+            _ => (mark, self.marks[i / STRIDE]),
+        };
+        let start = match i - line {
+            0 => pos,
+            n => memchr::memchr_iter(b'\n', &data[pos..]).nth(n - 1).map_or(data.len(), |p| pos + p + 1),
+        };
+        self.cursor.set((i, start));
+        start
+    }
+
+    /// The line byte `off` is in. A line break belongs to the line it ends.
+    fn line_of(&self, data: &[u8], off: usize) -> usize {
+        let k = self.marks.partition_point(|&m| m <= off).saturating_sub(1);
+        let from = self.marks[k];
+        let breaks = memchr::memchr_iter(b'\n', &data[from.min(data.len())..off.min(data.len())]).count();
+        (k * STRIDE + breaks).min(self.count - 1)
+    }
+}
+
+/// Adds a line start to a hash of line starts.
+fn mix(hash: u64, start: usize) -> u64 {
+    (hash.rotate_left(5) ^ start as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95)
 }
 
 /// Smallest file that gets memory-mapped. On Windows a mapped file can't be
@@ -375,6 +463,81 @@ mod tests {
         assert_eq!(d.line(0).1, b"");
         assert_eq!(d.line(1).1, b"");
         assert_eq!(d.line(2).1, b"\rx", "only a CR right before LF is stripped");
+    }
+
+    /// Every line's start, found the simple way.
+    fn all_starts(data: &[u8]) -> Vec<usize> {
+        std::iter::once(0).chain(memchr::memchr_iter(b'\n', data).map(|p| p + 1).filter(|&s| s < data.len())).collect()
+    }
+
+    /// Lines of 0 to 9 characters, some ending in CRLF and some empty, over
+    /// several strides.
+    fn many_lines(n: usize, trailing_newline: bool) -> Vec<u8> {
+        let mut v = Vec::new();
+        for i in 0..n {
+            v.extend(std::iter::repeat_n(b'a' + (i % 26) as u8, i * 7 % 10));
+            v.extend_from_slice(if i % 5 == 0 { b"\r\n" } else { b"\n" });
+        }
+        if !trailing_newline {
+            v.extend_from_slice(b"end");
+        }
+        v
+    }
+
+    /// Checks every way of finding lines against the full list of starts.
+    fn check_against_full_index(d: &Document) {
+        let data = d.bytes();
+        let starts = all_starts(data);
+        assert_eq!(d.line_count(), starts.len());
+        let expect = |i: usize| {
+            let end = starts.get(i + 1).map_or(if data.last() == Some(&b'\n') { data.len() - 1 } else { data.len() }, |&n| n - 1);
+            let end = if end > starts[i] && data[end - 1] == b'\r' { end - 1 } else { end };
+            (starts[i], &data[starts[i]..end])
+        };
+        // In order, backwards, and jumping about.
+        let n = starts.len();
+        let jumps = (0..n).map(|i| i * 7919 % n);
+        for i in (0..n).chain((0..n).rev()).chain(jumps) {
+            assert_eq!(d.line(i), expect(i), "line {i}");
+            assert_eq!(d.line_start(i), starts[i], "start of line {i}");
+            assert_eq!(d.line_end(i), starts.get(i + 1).copied().unwrap_or(data.len()), "end of line {i}");
+        }
+        for off in (0..=data.len() + 2).step_by(3) {
+            assert_eq!(d.line_of_offset(off), starts.partition_point(|&s| s <= off) - 1, "line at byte {off}");
+        }
+    }
+
+    #[test]
+    fn the_sparse_index_finds_every_line() {
+        for n in [1, STRIDE - 1, STRIDE, STRIDE + 1, 3 * STRIDE + 17] {
+            for trailing in [true, false] {
+                check_against_full_index(&Document::from_bytes("t", many_lines(n, trailing)));
+            }
+        }
+    }
+
+    #[test]
+    fn reload_appends_across_index_marks() {
+        let path = std::env::temp_dir().join(format!("lyst-doc-marks-{}.txt", std::process::id()));
+        let text = many_lines(STRIDE + 10, false);
+        std::fs::write(&path, &text).unwrap();
+        let mut d = Document::open(&path).unwrap();
+        d.line(STRIDE + 3);
+        let mut more = text.clone();
+        more.extend(many_lines(2 * STRIDE, true));
+        std::fs::write(&path, &more).unwrap();
+        assert_eq!(d.reload().unwrap(), Reload::Appended);
+        check_against_full_index(&d);
+
+        // A line break moved before the last mark: not an append.
+        let mut moved = more.clone();
+        let nl = memchr::memchr(b'\n', &moved[100..]).unwrap() + 100;
+        moved[nl] = b'x';
+        moved.extend_from_slice(b"\nmore\n");
+        std::fs::write(&path, &moved).unwrap();
+        assert_eq!(d.reload().unwrap(), Reload::Replaced);
+        check_against_full_index(&d);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

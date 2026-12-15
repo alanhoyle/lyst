@@ -203,7 +203,9 @@ lists every key.
   counted while you look, and the status bar says "Line 1 of ≥ 341559" until
   that's done. Jumping further (`G`, a line number, `%`, a search hit, or a
   filter or sort, which need every line) counts as far as it needs to,
-  showing progress after half a second; Esc stops it. The line index keeps
+  showing progress after half a second; Esc stops it. Searching does the
+  same, 8 MB at a time (a regex that can match a line break, like `a\sb`,
+  still searches in one go going forward). The line index keeps
   the start of every 1,024th line only, about 1 MB for 100 million lines.
   Compressed files are still decompressed into memory, up to 1 GB;
   [docs/plans/large-files.md](docs/plans/large-files.md) plans reading them

@@ -1,5 +1,6 @@
 //! Text search over document bytes.
 
+#[cfg(test)]
 use crate::doc::Document;
 use regex::bytes::{Regex, RegexBuilder};
 
@@ -50,43 +51,88 @@ impl Search {
 
     /// Last match starting strictly before `before`: the one forward search
     /// would find, so a match may span lines as it does going forward.
+    #[cfg(test)]
     pub fn backward(&self, doc: &Document, before: usize) -> Option<Match> {
+        self.backward_steps(doc.bytes(), before, &mut |_| false).unwrap_or(None)
+    }
+
+    /// `forward`, looking through about `PIECE` bytes of whole lines at a
+    /// time and asking `stop` between pieces, with how far it's got. A
+    /// pattern that can match a line break is searched for all at once.
+    pub fn forward_steps(&self, data: &[u8], from: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+        self.forward_in(data, from, PIECE, stop)
+    }
+
+    fn forward_in(&self, data: &[u8], from: usize, piece: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+        if self.spans_lines || from > data.len() {
+            return Ok(self.forward(data, from));
+        }
+        let mut at = from;
+        loop {
+            // Each piece ends after a line break. No match spans one, so
+            // a match found in the piece is the one the whole text has,
+            // except an empty one at its very end, where the text that
+            // follows decides (`$`): the next piece looks at that.
+            let end = line_end_from(data, at.saturating_add(piece));
+            if let Some(m) = self.re.find_at(&data[..end], at).filter(|m| m.start() < end || end == data.len()) {
+                return Ok(Some((m.start(), m.end())));
+            }
+            if end == data.len() {
+                return Ok(None);
+            }
+            at = end;
+            if stop(at) {
+                return Err(Stopped);
+            }
+        }
+    }
+
+    /// `backward`, a piece at a time like `forward_steps`, asking `stop`
+    /// with how far back it's got.
+    pub fn backward_steps(&self, data: &[u8], before: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+        self.backward_in(data, before, PIECE, stop)
+    }
+
+    fn backward_in(&self, data: &[u8], before: usize, piece: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+        let before = before.min(data.len());
         if before == 0 {
-            return None;
+            return Ok(None);
         }
-        let first = doc.line_of_offset(before - 1);
         if self.spans_lines {
-            return self.backward_spanning(doc, before, doc.line_start(first));
+            return self.backward_spanning(data, before, stop);
         }
-        // Each line is searched in place, so the regex sees what comes before
-        // it (`\A`, `\b`) and its line terminator, `\r` included, as it
-        // does going forward. The pattern can't match a line break, so no
-        // match runs past the end of its line.
-        let data = doc.bytes();
-        for i in (0..=first).rev() {
-            let (start, end) = (doc.line_start(i), doc.line_end(i));
-            let (hay, stop) = (&data[..end], before.min(end));
+        // Pieces of whole lines, searched in place, so the regex sees what
+        // comes before them (`\A`, `\b`) and the line terminator after,
+        // `\r` included, as it does going forward. The pattern can't match
+        // a line break, so no match runs out of its line.
+        let mut end = before;
+        loop {
+            let start = line_start_at(data, end.saturating_sub(piece));
+            let hay = &data[..line_end_from(data, end - 1)];
             let mut hit = None;
             let mut at = start;
-            while let Some(m) = self.re.find_at(hay, at).filter(|m| m.start() < stop) {
+            while let Some(m) = self.re.find_at(hay, at).filter(|m| m.start() < end) {
                 hit = Some((m.start(), m.end()));
                 at = if m.is_empty() { m.end() + 1 } else { m.end() };
-                if at > end {
+                if at > hay.len() {
                     break;
                 }
             }
-            if hit.is_some() {
-                return hit;
+            if hit.is_some() || start == 0 {
+                return Ok(hit);
+            }
+            end = start;
+            if stop(end) {
+                return Err(Stopped);
             }
         }
-        None
     }
 
     /// `backward` for patterns that can match a line break: searches the
-    /// whole text from ever earlier line starts, beginning at `from`,
-    /// doubling the distance each time.
-    fn backward_spanning(&self, doc: &Document, before: usize, mut from: usize) -> Option<Match> {
-        let data = doc.bytes();
+    /// whole text from ever earlier line starts, beginning with the line
+    /// `before` is in, doubling the distance each time.
+    fn backward_spanning(&self, data: &[u8], before: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+        let mut from = line_start_at(data, before - 1);
         let mut step = 64 * 1024;
         loop {
             let mut last = None;
@@ -99,10 +145,13 @@ impl Search {
                 }
             }
             if last.is_some() || from == 0 {
-                return last;
+                return Ok(last);
             }
-            from = doc.line_start(doc.line_of_offset(from.saturating_sub(step)));
+            from = line_start_at(data, from.saturating_sub(step));
             step = step.saturating_mul(2);
+            if stop(from) {
+                return Err(Stopped);
+            }
         }
     }
 
@@ -119,6 +168,27 @@ impl Search {
             .map(|m| (m.start(), m.end()))
             .collect()
     }
+}
+
+/// About how many bytes a stepped search looks through between asking
+/// whether to stop: some milliseconds' work.
+const PIECE: usize = 8 << 20;
+
+/// A search stopped before it was done.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped;
+
+/// The start of the line byte `off` is in.
+fn line_start_at(data: &[u8], off: usize) -> usize {
+    memchr::memrchr(b'\n', &data[..off.min(data.len())]).map_or(0, |p| p + 1)
+}
+
+/// One past the end of the line byte `off` is in, its line break included.
+fn line_end_from(data: &[u8], off: usize) -> usize {
+    if off >= data.len() {
+        return data.len();
+    }
+    memchr::memchr(b'\n', &data[off..]).map_or(data.len(), |p| off + p + 1)
 }
 
 /// True if `h` can match a line feed somewhere.
@@ -152,6 +222,57 @@ mod tests {
         assert_eq!(s.matches_in(d), vec![(8, 11)]);
         let s = Search::new("a.b", true).unwrap();
         assert_eq!(s.matches_in(d).len(), 2);
+    }
+
+    /// The last match starting before `before`, found the slow sure way.
+    fn last_before(s: &Search, data: &[u8], before: usize) -> Option<Match> {
+        let mut last = None;
+        let mut at = 0;
+        while let Some(m) = s.forward(data, at).filter(|m| m.0 < before) {
+            last = Some(m);
+            at = if m.0 == m.1 { m.1 + 1 } else { m.1 };
+        }
+        last
+    }
+
+    #[test]
+    fn searching_in_pieces_finds_what_searching_whole_does() {
+        let data = b"alpha beta\r\n\nbeta\nxalpha\n  alpha\r\nend alpha";
+        let patterns = [
+            ("alpha", false),
+            ("beta", false),
+            ("^alpha", true),
+            ("alpha$", true),
+            ("^$", true),
+            ("\\balpha", true),
+            ("a\\r", true),
+            ("\\Aalpha", true),
+            ("x?", true),
+            ("a$\\n", true),
+            ("beta\\s+beta", true),
+            ("missing", false),
+        ];
+        let never = &mut |_: usize| false;
+        for (p, regex) in patterns {
+            let s = Search::new(p, regex).unwrap();
+            for piece in [1, 3, 7, 1 << 20] {
+                for at in 0..=data.len() {
+                    assert_eq!(s.forward_in(data, at, piece, never), Ok(s.forward(data, at)), "{p} forward from {at}, pieces of {piece}");
+                    assert_eq!(s.backward_in(data, at, piece, never), Ok(last_before(&s, data, at)), "{p} back from {at}, pieces of {piece}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stepped_search_can_be_stopped() {
+        let data = b"one\ntwo\nthree\nfour\n";
+        let s = Search::new("four", false).unwrap();
+        let mut asked = Vec::new();
+        assert_eq!(s.forward_in(data, 0, 1, &mut |at| { asked.push(at); at >= 8 }), Err(Stopped));
+        assert_eq!(asked, vec![4, 8], "asked at each line's start");
+        let s = Search::new("one", false).unwrap();
+        assert_eq!(s.backward_in(data, data.len(), 1, &mut |at| at <= 14), Err(Stopped));
     }
 
     #[test]

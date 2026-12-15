@@ -1841,18 +1841,15 @@ impl App {
                 Dir::Backward => vis_end,
             },
         };
-        // Going back goes by lines: count them as far as the start, and all
-        // of them to wrap round to the bottom.
-        if dir == Dir::Backward && !self.count_to(origin.saturating_sub(1)) {
-            return;
-        }
-        let mut found = self.search_from(dir, origin);
+        let Ok(mut found) = self.search_from(dir, origin) else {
+            return self.flash("Search stopped");
+        };
         let wrapped = found.is_none();
         if wrapped {
-            if dir == Dir::Backward && !self.count_lines(usize::MAX) {
-                return;
-            }
-            found = self.search_from(dir, if dir == Dir::Forward { 0 } else { self.doc.len() });
+            let Ok(again) = self.search_from(dir, if dir == Dir::Forward { 0 } else { self.doc.len() }) else {
+                return self.flash("Search stopped");
+            };
+            found = again;
         }
         let Some(m) = found else {
             let p = self.search.as_ref().map(|s| s.pattern.clone()).unwrap_or_default();
@@ -1869,12 +1866,17 @@ impl App {
         self.reveal(m.0);
     }
 
-    /// The next match of the search from byte `origin`, going `dir`.
-    fn search_from(&self, dir: Dir, origin: usize) -> Option<Match> {
-        let search = self.search.as_ref()?;
+    /// The next match of the search from byte `origin`, going `dir`. If
+    /// that takes a while it shows progress, and Esc stops it.
+    fn search_from(&self, dir: Dir, origin: usize) -> Result<Option<Match>, crate::search::Stopped> {
+        let Some(search) = self.search.as_ref() else { return Ok(None) };
+        let data = self.doc.bytes();
+        let len = data.len().max(1);
+        let mut progress = crate::preprocess::stopper(self.doc.name.clone(), |&at: &usize| format!("Searching, {}%", at * 100 / len));
+        let mut stop = |at: usize| progress(&at);
         match dir {
-            Dir::Forward => search.forward(self.doc.bytes(), origin),
-            Dir::Backward => search.backward(&self.doc, origin),
+            Dir::Forward => search.forward_steps(data, origin, &mut stop),
+            Dir::Backward => search.backward_steps(data, origin, &mut stop),
         }
     }
 

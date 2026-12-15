@@ -1,7 +1,7 @@
 # Plan: lazy random access for huge and compressed files
 
 Status: **in progress** (planned November 2026; phase 1 started December
-2026 on the `large-files` branch, with steps 2 and 3 done).
+2026 on the `large-files` branch, with steps 2, 3 and 4 done).
 
 ## Problem
 
@@ -98,6 +98,24 @@ it makes huge uncompressed files fast and light.
 4. **Streaming search.** Search runs in line-aligned chunks on a background
    thread, with progress and Esc to cancel. Matches can't span lines, which
    the one-line prompt already implies; the help text should say so.
+   **Done**, on the main thread like step 3, and keeping matches that span
+   lines:
+   - `Search::forward_steps` and `backward_steps` search 8 MB pieces ending
+     at line breaks, in place in the whole text so anchors and `\b` see
+     their context. They call `stop` between pieces, which shows progress
+     after 0.5 s and stops on Esc ("Search stopped").
+   - A match can't cross a piece's end unless the pattern can match a line
+     break. An empty match right at a piece's end is left to the next piece,
+     since what follows decides `$`.
+   - Backward search goes by pieces instead of a regex call per line, and
+     finds line starts with `memrchr`, so it no longer needs lines counted.
+   - Patterns that can match a line break (`spans_lines`) still search
+     forward in one go, and backward in passes of doubling size with `stop`
+     between them.
+   - Tested against searching the whole text, for many patterns, every
+     starting byte and pieces of 1–7 bytes.
+   - On the 1 GB VCF: forward 88 → 94 ms, backward with no match
+     309 → 90 ms.
 5. **Highlighting limit.** Turn syntax highlighting off above roughly
    50 MB, with a status note. Table view doesn't use it.
 

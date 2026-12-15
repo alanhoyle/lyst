@@ -153,7 +153,9 @@ lists every key.
   itself, recognized by their contents, from files, standard input, or inside
   archives. `calls.vcf.gz` opens in table view, `project.tar.xz` as an archive
   listing, and `counts.npy.gz` as a table. The codec shows in the status bar
-  and on the `=` page. They're decompressed into memory before being shown, up
+  and on the `=` page. bgzip text files (as tabix and bcftools use) are read a
+  block at a time, so any size opens at once, and the `=` page shows how many
+  blocks. Others are decompressed into memory before being shown, up
   to 1 GB; past that the first 1 GB is shown, with a message. Damaged or
   truncated files show as much as can be decompressed. This takes priority
   over a preprocessor, except when the decompressed contents are binary (a
@@ -207,9 +209,9 @@ lists every key.
   same, 8 MB at a time (a regex that can match a line break, like `a\sb`,
   still searches in one go going forward). The line index keeps
   the start of every 1,024th line only, about 1 MB for 100 million lines.
-  Compressed files are still decompressed into memory, up to 1 GB;
-  [docs/plans/large-files.md](docs/plans/large-files.md) plans reading them
-  in pieces
+  bgzip files are read a block at a time; other compressed files are
+  still decompressed into memory, up to 1 GB (see
+  [docs/plans/large-files.md](docs/plans/large-files.md))
 - Single-key LIST-style commands: `F` find, `A` again, `L` go to line, `w` wrap,
   `H` hex, `X` exit, `h` help; vi-style `j`/`k`/`g`/`G`/`/`/`n`/`N` also work
 - Literal or regex search (`R`), smart case, match highlighting, wraps around

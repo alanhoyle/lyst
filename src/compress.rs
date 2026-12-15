@@ -197,18 +197,7 @@ mod tests {
 
     /// One BGZF block: gzip with the `BC` extra subfield giving its size.
     fn bgzf_block(b: &[u8]) -> Vec<u8> {
-        let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        deflated.write_all(b).unwrap();
-        let deflated = deflated.finish().unwrap();
-        let bsize = (deflated.len() + 25) as u16;
-        let mut v = vec![0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0];
-        v.extend_from_slice(&bsize.to_le_bytes());
-        v.extend_from_slice(&deflated);
-        let mut crc = flate2::Crc::new();
-        crc.update(b);
-        v.extend_from_slice(&crc.sum().to_le_bytes());
-        v.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        v
+        crate::bgzf::tests::block(b)
     }
 
     fn bzip2(b: &[u8]) -> Vec<u8> {

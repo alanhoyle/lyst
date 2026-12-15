@@ -169,6 +169,21 @@ fn gzip(b: &[u8]) -> Vec<u8> {
     e.finish().unwrap()
 }
 
+/// One bgzip block holding `b`.
+fn bgzf_block(b: &[u8]) -> Vec<u8> {
+    let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    deflated.write_all(b).unwrap();
+    let deflated = deflated.finish().unwrap();
+    let mut v = vec![0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0];
+    v.extend_from_slice(&((deflated.len() + 25) as u16).to_le_bytes());
+    v.extend_from_slice(&deflated);
+    let mut crc = flate2::Crc::new();
+    crc.update(b);
+    v.extend_from_slice(&crc.sum().to_le_bytes());
+    v.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    v
+}
+
 #[test]
 fn compressed_files_are_decompressed() {
     let d = scratch("unpack");
@@ -184,6 +199,16 @@ fn compressed_files_are_decompressed() {
     let out = run(c, b"");
     assert_eq!(out.stdout, [&text[..], &text[..]].concat());
     assert!(out.stderr.is_empty());
+
+    // bgzip, as tabix makes it: many blocks, read one at a time.
+    let rows: Vec<u8> = (0..20_000).flat_map(|i| format!("chr1\t{i}\n").into_bytes()).collect();
+    let mut packed: Vec<u8> = rows.chunks(5000).flat_map(bgzf_block).collect();
+    packed.extend_from_slice(&bgzf_block(b""));
+    let bgz = d.join("rows.vcf.gz");
+    std::fs::write(&bgz, packed).unwrap();
+    let mut c = lyst();
+    c.arg(&bgz);
+    assert_eq!(run(c, b"").stdout, rows);
 
     // Compressed on standard input too.
     assert_eq!(run(lyst(), &gzip(text)).stdout, text);

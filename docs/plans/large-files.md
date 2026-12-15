@@ -181,6 +181,26 @@ bcftools require it.
    - the `=` page shows "BGZF, N blocks, 5.1 GB → 40.3 GB"
    - follow mode stays unavailable for compressed files.
 
+**Done** (`src/bgzf.rs`; `Data::Bgzf` in `src/doc.rs`; `bgzf_document`
+in `src/app.rs`):
+- A bgzip file on disk is memory-mapped and its blocks mapped from their
+  headers and trailers. Blocks are decompressed when read, and the last 256
+  are kept. Lines are found and counted by walking blocks in place, and
+  counting doesn't evict the blocks on screen.
+- Text only: if the contents look like an archive, a data file or binary,
+  the file is decompressed whole as before. bgzip on standard input or
+  inside a zip is too.
+- No `.gzi` support. Mapping the blocks of a 196 MB file (1 GB of text,
+  16,128 blocks) takes 7 ms with the file cached and about 0.25 s from
+  disk: blocks are smaller than a 16 KB page, so every page is read. A
+  `.gzi` would save that, but VCFs rarely come with one. A block map built
+  as far as needed would be the other way.
+- Counting is single-threaded: all 20 million lines in 0.86 s (0.68 s
+  uncompressed). Parallel decompression can wait.
+- 1 GB VCF, release build: first screen 0.39 s (0.18 s uncompressed),
+  `cat` 1.17 s with 253 MB peak memory (mostly the mapped file). Before,
+  it was decompressed into memory and cut at 1 GB.
+
 Tests: a small bgzip writer in the test code (`bgzip` isn't assumed to be
 installed), covering:
 

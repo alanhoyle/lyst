@@ -65,7 +65,8 @@ DISPLAY
   P                         (table view) pin the first column (on by default)
 
 ARCHIVES, DATA AND COMPRESSED FILES
-  gzip, bgzip, bzip2, xz and zstd files are decompressed (the first 1 GB).
+  gzip, bgzip, bzip2, xz and zstd files are decompressed (the first 1 GB;
+  bgzip text, as tabix and bcftools use, is read in blocks, any size).
   zip and tar archives (also .tar.gz, .tar.bz2, .tar.xz, .tar.zst) list
   their contents; spreadsheets (xlsx, xls, xlsb, ods) their sheets; .npz
   files their arrays; .RData files and R lists their objects. A single
@@ -301,6 +302,11 @@ fn decompressed(
     use crate::compress;
     let head = origin.reader().map(|mut r| crate::data::read_up_to(&mut r, 64)).unwrap_or_default();
     let Some(codec) = compress::detect(&head) else { return Ok(None) };
+    if codec == compress::Codec::Bgzf
+        && let Some(d) = bgzf_document(name, origin)?
+    {
+        return Ok(Some(d));
+    }
     let o = origin.clone();
     let limit = crate::job::limits().decompress;
     let unpacked = crate::preprocess::with_progress("Decompressing", name, move |cancel| {
@@ -338,6 +344,40 @@ fn decompressed(
     doc.compressed = Some((codec, origin.len()));
     doc.note = u.note;
     Ok(Some(doc))
+}
+
+/// A bgzip file on disk, read a block at a time rather than decompressed
+/// whole, so any size opens at once. None if it's in memory, turns out not
+/// to be bgzip after all, or holds something other than text (an archive,
+/// a data file, something binary): that's decompressed whole, as any other
+/// compressed file is.
+fn bgzf_document(name: &str, origin: &crate::archive::Origin) -> io::Result<Option<Document>> {
+    use crate::bgzf::{Bgzf, Packed};
+    let crate::archive::Origin::File { path, start, len } = origin else { return Ok(None) };
+    // SAFETY: as in `doc::load`: read-only, and a file cut short under it
+    // is the same risk every mmap-based pager takes.
+    let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(path)?)? };
+    let Some(range) = usize::try_from(*start).ok().and_then(|s| Some(s..s.checked_add(usize::try_from(*len).ok()?)?)) else {
+        return Ok(None);
+    };
+    if range.end > map.len() {
+        return Ok(None);
+    }
+    let packed = Packed::Mapped(map, range);
+    let mapped = crate::preprocess::with_progress("Reading", name, move |cancel| {
+        Bgzf::new(packed, &mut |_| cancel.load(std::sync::atomic::Ordering::Relaxed))
+    })?;
+    let g = match mapped {
+        Ok(g) => g,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let mut d = Document::from_bgzf(name, g);
+    if might_contain(&d.head(1024)) || d.looks_binary() {
+        return Ok(None);
+    }
+    d.compressed = Some((crate::compress::Codec::Bgzf, origin.len()));
+    Ok(Some(d))
 }
 
 /// A data file's table, or the listing of its parts or of an archive's
@@ -1267,7 +1307,10 @@ impl App {
         }
         if let Some((codec, packed)) = doc.compressed {
             let size = crate::compress::size;
-            if doc.archive.is_none() && doc.table.is_none() {
+            if let Some(g) = doc.bgzf() {
+                let blocks = g.blocks();
+                row("Compression", format!("{}, {blocks} blocks, {} → {}", codec.label(), size(packed), size(doc.len() as u64)));
+            } else if doc.archive.is_none() && doc.table.is_none() {
                 row("Compression", format!("{}, {} → {}", codec.label(), size(packed), size(doc.len() as u64)));
             } else {
                 row("Compression", format!("{}, {}", codec.label(), size(packed)));
@@ -3568,6 +3611,41 @@ mod tests {
     }
 
     /// Draws a frame and returns the screen as text, one string per row.
+    #[test]
+    fn bgzip_files_are_read_a_block_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("lyst-app-bgzf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text: Vec<u8> = (0..5000).flat_map(|i| format!("chr1\t{i}\tA\tG\n").into_bytes()).collect();
+        let gz = dir.join("calls.vcf.gz");
+        std::fs::write(&gz, crate::bgzf::tests::bgzip(&text, 4096)).unwrap();
+        let src = Source::Path(gz.clone());
+        let doc = src.load().unwrap();
+        assert!(doc.bgzf().is_some(), "read lazily");
+        assert_eq!(doc.compressed.map(|c| c.0), Some(crate::compress::Codec::Bgzf));
+        assert_eq!((doc.line_count(), &*doc.line(4999).1), (5000, &b"chr1\t4999\tA\tG"[..]));
+        let mut a = App::new(vec![src], 0, doc, opts());
+        a.resize(80, 25);
+        let info = a.info_lines().join("\n");
+        let blocks = text.len().div_ceil(4096);
+        assert!(info.contains(&format!("bgzip, {blocks} blocks, ")), "{info}");
+        a.on_key(key('t'));
+        assert!(!a.opts.follow, "compressed files aren't followed");
+
+        // An archive inside bgzip is still listed, from the whole
+        // decompressed bytes.
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_size(text.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        tar.append_data(&mut h, "calls.vcf", &text[..]).unwrap();
+        let tgz = dir.join("calls.tar.gz");
+        std::fs::write(&tgz, crate::bgzf::tests::bgzip(&tar.into_inner().unwrap(), 0xff00)).unwrap();
+        let doc = Source::Path(tgz).load().unwrap();
+        assert!(doc.archive.is_some() && doc.bgzf().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn screen(a: &mut App) -> Vec<String> {
         let mut out = Vec::new();
         a.draw(&mut out).unwrap();

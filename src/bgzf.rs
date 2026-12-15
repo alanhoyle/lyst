@@ -25,9 +25,10 @@ struct Block {
     plain: usize,
 }
 
-/// The compressed bytes: a memory-mapped file, or bytes in memory (tests).
+/// The compressed bytes: part or all of a memory-mapped file, or bytes in
+/// memory (tests).
 pub enum Packed {
-    Mapped(memmap2::Mmap),
+    Mapped(memmap2::Mmap, Range<usize>),
     #[cfg(test)]
     Owned(Vec<u8>),
 }
@@ -35,12 +36,15 @@ pub enum Packed {
 impl Packed {
     fn bytes(&self) -> &[u8] {
         match self {
-            Packed::Mapped(m) => m,
+            Packed::Mapped(m, r) => &m[r.clone()],
             #[cfg(test)]
             Packed::Owned(v) => v,
         }
     }
 }
+
+/// Blocks decompressed lately, by index, and the order they came in.
+type Cache = (HashMap<usize, Arc<Vec<u8>>>, VecDeque<usize>);
 
 /// A BGZF file, mapped block by block.
 pub struct Bgzf {
@@ -53,8 +57,8 @@ pub struct Bgzf {
     /// Why the text stops short, if it does: the file is cut short or
     /// damaged part way.
     pub note: Option<String>,
-    /// Blocks decompressed lately, by index, and the order they came in.
-    cache: RefCell<(HashMap<usize, Arc<Vec<u8>>>, VecDeque<usize>)>,
+    /// Blocks decompressed lately.
+    cache: RefCell<Cache>,
 }
 
 impl Bgzf {
@@ -100,11 +104,6 @@ impl Bgzf {
     /// How many blocks hold text.
     pub fn blocks(&self) -> usize {
         self.blocks.len()
-    }
-
-    /// The compressed size.
-    pub fn packed_len(&self) -> usize {
-        self.packed.bytes().len()
     }
 
     /// Bytes `range` of the text, cut to its length.
@@ -328,7 +327,8 @@ pub(crate) mod tests {
         let plain = std::fs::read(plain).unwrap();
         let t = std::time::Instant::now();
         let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(gz).unwrap()).unwrap() };
-        let g = Bgzf::new(Packed::Mapped(map), &mut |_| false).unwrap();
+        let len = map.len();
+        let g = Bgzf::new(Packed::Mapped(map, 0..len), &mut |_| false).unwrap();
         eprintln!("mapped {} blocks in {:?}", g.blocks(), t.elapsed());
         assert_eq!(g.len(), plain.len());
         let t = std::time::Instant::now();

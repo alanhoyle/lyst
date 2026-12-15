@@ -386,6 +386,44 @@ impl Document {
         (start, text)
     }
 
+    /// Hands `f` every line in order, from the first: its number and its
+    /// text, without the line terminator, until `f` says to stop (false).
+    /// Much quicker than `line` for each when the bytes aren't all in one
+    /// place, and doesn't need the lines counted.
+    pub fn each_line(&self, mut f: impl FnMut(usize, &[u8]) -> bool) {
+        let len = self.len();
+        let strip = |t: &[u8]| -> usize { if t.last() == Some(&b'\r') { t.len() - 1 } else { t.len() } };
+        // A line begun in one piece and ended in a later one.
+        let mut carry: Vec<u8> = Vec::new();
+        let mut i = 0;
+        let mut go = true;
+        self.data.walk(0..len, false, |_, piece| {
+            let mut from = 0;
+            for p in memchr::memchr_iter(b'\n', piece) {
+                let line = if carry.is_empty() {
+                    &piece[from..p]
+                } else {
+                    carry.extend_from_slice(&piece[from..p]);
+                    &carry[..]
+                };
+                go = f(i, &line[..strip(line)]);
+                carry.clear();
+                i += 1;
+                from = p + 1;
+                if !go {
+                    return true;
+                }
+            }
+            carry.extend_from_slice(&piece[from..]);
+            false
+        });
+        // The last line, unless the bytes end with a line break (that
+        // starts no line), or they're empty (one empty line).
+        if go && (!carry.is_empty() || len == 0) {
+            f(i, &carry[..strip(&carry)]);
+        }
+    }
+
     pub fn line_start(&self, i: usize) -> usize {
         self.index.start(&self.data, i)
     }
@@ -709,6 +747,21 @@ mod tests {
             assert_eq!(d.line_start(i), starts[i], "start of line {i}");
             assert_eq!(d.line_end(i), starts.get(i + 1).copied().unwrap_or(data.len()), "end of line {i}");
         }
+        let mut seen = Vec::new();
+        d.each_line(|i, text| {
+            seen.push((i, text.to_vec()));
+            true
+        });
+        assert_eq!(seen.len(), n);
+        for (i, text) in seen {
+            assert_eq!(text, expect(i).1, "each_line {i}");
+        }
+        let mut first = 0;
+        d.each_line(|_, _| {
+            first += 1;
+            false
+        });
+        assert_eq!(first, 1, "stops when told");
         for off in (0..=data.len() + 2).step_by(3) {
             assert_eq!(d.line_of_offset(off), starts.partition_point(|&s| s <= off) - 1, "line at byte {off}");
         }

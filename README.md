@@ -188,10 +188,12 @@ lists every key.
   quoted field containing a line break ends the row there. The first column stays in view as you scroll
   right (`P` toggles). `<` and `>` sort the rows by the selected column (←/→
   move the selection, shown highlighted in the header), descending or ascending:
-  numbers by value, and text naturally, so `chr2` comes before `chr10`
+  numbers by value, and text naturally, so `chr2` comes before `chr10`.
+  Up to 5 million rows are sorted; past that, `&` filters them first
 - `&` shows only the lines matching a pattern (`&!pattern`: lines that don't
   match), like `less`; `&` then Enter shows all lines again. Line numbers stay
-  those of the file, and in a table the header stays
+  those of the file, and in a table the header stays. Up to 1 GB of matching
+  lines are kept; a slow filter or sort shows progress, and Esc stops it
 - `y` copies the current line (the one with the search match, else the top
   line), `Y` the file's path, using the terminal's clipboard (OSC 52), so it
   works over SSH too

@@ -222,6 +222,32 @@ numbers in the README.
 - **Sort.** It has to hold every row's key and position. Cap it at around
   5 million rows, and past that refuse with a hint to filter first.
 
+**Done** (`rows::apply`, `rows::fetch`, `Document::each_line`), on the
+main thread like search, with progress after half a second and Esc:
+- Filters run before sorts (the same result, since the sort is stable), so
+  a filter added to a sorted view sorts only the rows it keeps.
+- The first filter reads every line straight through (`each_line`) rather
+  than listing all line numbers first (160 MB for 20 million lines). Later
+  filters, sort keys and the filtered document read the lines they need in
+  file order, straight through when they're at least 1 in 256 of them,
+  otherwise one by one.
+- Sorting big files isn't expected (decided 2026-12-14): filtering is what
+  matters for them, so sort speed past the cap isn't worth work.
+- Removing a filter when the remaining rows are too many to sort drops the
+  sort too, rather than refusing and leaving the filter on.
+- Limits (`rows::LIMITS`): 1 GB of kept lines, 5 million sorted rows.
+  Past either it refuses with a message: "filter more narrowly", or
+  "& filters them first".
+- The lines are still counted before filtering, as before: the count, the
+  "Showing N of M lines" message and sorting need it.
+- 1 GB VCF, 20 million lines (release build, plain / bgzip):
+  - filter `chr7\t` (909k lines): 0.39 / 2.9 s → 0.30 / 0.99 s
+  - building the filtered document: 0.16 / 0.96 s → 0.15 / 0.85 s
+  - filter then sort 909k rows: 1.1 / 4.2 s → 0.83 / 2.25 s
+  - sorting all 20 million rows is refused at once
+- bgzip is bound by decompression (0.75 s for the whole file on one core);
+  decompressing blocks in parallel would help all of these.
+
 ## Phase 4 (optional): plain gzip
 
 Plain gzip has no blocks, so it can't be read from the middle. Options,

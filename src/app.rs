@@ -648,6 +648,8 @@ pub struct App {
     last_dir: Dir,
     /// In follow mode, the file has gone (rotated away, not yet replaced).
     follow_missing: bool,
+    /// How much filtering and sorting take on (smaller in tests).
+    row_limits: rows::Limits,
     history: Vec<String>,
     mode: Mode,
     message: Option<(String, bool)>,
@@ -705,6 +707,7 @@ impl App {
             search: None,
             last_dir: Dir::Forward,
             follow_missing: false,
+            row_limits: rows::LIMITS,
             history: Vec::new(),
             mode: Mode::Normal,
             message: None,
@@ -1126,13 +1129,19 @@ impl App {
         let lines = if ops.is_empty() {
             Vec::new()
         } else {
-            match rows::apply(base, base_view.table.as_ref(), &ops) {
+            let progress = |&(what, done, total): &(&str, usize, usize)| format!("{what}, {}%", done * 100 / total.max(1));
+            let mut stop = crate::preprocess::stopper(base.name.clone(), progress);
+            match rows::apply(base, base_view.table.as_ref(), &ops, self.row_limits, &mut stop) {
                 Ok(l) if ops.iter().any(Op::is_filter) && l.iter().all(|&i| Some(i) == header) => {
                     self.error("No lines match");
                     return false;
                 }
                 Ok(l) => l,
-                Err(e) => {
+                Err(rows::Failed::Stopped) => {
+                    self.flash("Stopped");
+                    return false;
+                }
+                Err(rows::Failed::Error(e)) => {
                     self.error(e);
                     return false;
                 }
@@ -1199,8 +1208,19 @@ impl App {
     fn apply_filter(&mut self, input: &str) {
         let mut ops: Vec<Op> = self.ops().into_iter().filter(|o| !o.is_filter()).collect();
         if input.is_empty() {
-            if self.ops().iter().any(Op::is_filter) && self.set_ops(ops) {
-                self.flash(format!("Filter off: all {} lines", self.doc.line_count()));
+            if !self.ops().iter().any(Op::is_filter) {
+                return;
+            }
+            // All the lines may be too many to sort: show them in file
+            // order then, rather than keep the filter.
+            let total = self.view.derived.as_ref().map_or(0, |d| d.base.line_count());
+            let unsorted = !ops.is_empty() && total > self.row_limits.sorted;
+            if unsorted {
+                ops.clear();
+            }
+            if self.set_ops(ops) {
+                let order = if unsorted { ", in file order (too many to sort)" } else { "" };
+                self.flash(format!("Filter off: all {} lines{order}", self.doc.line_count()));
             }
             return;
         }
@@ -3644,6 +3664,26 @@ mod tests {
         let doc = Source::Path(tgz).load().unwrap();
         assert!(doc.archive.is_some() && doc.bgzf().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_a_filter_unsorts_rows_too_many_to_sort() {
+        let text: String = (0..300).map(|i| format!("r{i},{}\n", 300 - i)).collect();
+        let doc = Document::from_bytes("t.csv", format!("name,n\n{text}").into_bytes());
+        let mut a = App::new(vec![Source::Stdin], 0, doc, opts());
+        a.row_limits = rows::Limits { kept: 1 << 20, sorted: 100 };
+        a.resize(80, 25);
+        a.apply_filter("r5");
+        assert!(a.view.derived.is_some());
+        a.view.table.as_mut().unwrap().cursor = 1;
+        a.sort_by_column(false);
+        assert!(a.ops().iter().any(|o| !o.is_filter()), "the filtered rows are few enough");
+        a.apply_filter("");
+        assert!(a.view.derived.is_none(), "all lines, unsorted");
+        assert!(matches!(&a.message, Some((m, false)) if m.contains("too many to sort")), "{:?}", a.message);
+        // A sort past the limit is refused.
+        a.sort_by_column(false);
+        assert!(matches!(&a.message, Some((m, true)) if m.contains("& filters them first")), "{:?}", a.message);
     }
 
     fn screen(a: &mut App) -> Vec<String> {

@@ -18,23 +18,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        # Each job builds one or more targets: "asset-name=rust-target".
+        # Both Macs build on one runner, as macOS runners are the scarcest.
         include:
           # musl: static binaries that run on any Linux distribution.
           - name: linux-x86_64
             os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
+            builds: linux-x86_64=x86_64-unknown-linux-musl
           - name: linux-arm64
             os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-          - name: macos-arm64
+            builds: linux-arm64=aarch64-unknown-linux-musl
+          - name: macos
             os: macos-latest
-            target: aarch64-apple-darwin
-          - name: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
+            builds: macos-arm64=aarch64-apple-darwin macos-x86_64=x86_64-apple-darwin
           - name: windows-x86_64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            builds: windows-x86_64=x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
 
@@ -48,36 +47,44 @@ jobs:
           fi
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+
+      - name: Add the targets
+        shell: bash
+        run: for b in ${{ matrix.builds }}; do rustup target add "${b#*=}"; done
 
       - name: Install musl tools
-        if: contains(matrix.target, 'musl')
+        if: contains(matrix.builds, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          args=()
+          for b in ${{ matrix.builds }}; do args+=(--target "${b#*=}"); done
+          cargo build --release --locked "${args[@]}"
 
       - name: Package
         shell: bash
         run: |
-          dir="lyst-$GITHUB_REF_NAME-${{ matrix.name }}"
-          mkdir "$dir"
-          cp README.md LICENSE "$dir/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/${{ matrix.target }}/release/lyst.exe" "$dir/"
-            7z a "$dir.zip" "$dir" > /dev/null
-            echo "ASSET=$dir.zip" >> "$GITHUB_ENV"
-          else
-            cp "target/${{ matrix.target }}/release/lyst" "$dir/"
-            tar czf "$dir.tar.gz" "$dir"
-            echo "ASSET=$dir.tar.gz" >> "$GITHUB_ENV"
-          fi
+          mkdir out
+          for b in ${{ matrix.builds }}; do
+            name="${b%%=*}" target="${b#*=}"
+            dir="lyst-$GITHUB_REF_NAME-$name"
+            mkdir "$dir"
+            cp README.md LICENSE "$dir/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$target/release/lyst.exe" "$dir/"
+              7z a "out/$dir.zip" "$dir" > /dev/null
+            else
+              cp "target/$target/release/lyst" "$dir/"
+              tar czf "out/$dir.tar.gz" "$dir"
+            fi
+          done
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
-          path: ${{ env.ASSET }}
+          path: out/*
           if-no-files-found: error
 
   release:

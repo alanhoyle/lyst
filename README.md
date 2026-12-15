@@ -9,9 +9,10 @@ Buerg's LIST.COM was one of my most-used utilities under DOS and Windows. I
 looked for replacements over the years. In the absence of finding one, I finally
 turned to AI tools to build my own.
 
-> **Note:** lyst is vibe coded: written by [Claude Code](https://claude.com/claude-code)
-> from my requests and feedback, with an automated test suite, and built and
-> tested on Linux, macOS and Windows.
+> **Note:** lyst is vibe coded: written by
+> [Claude Code](https://claude.com/claude-code) from my requests and feedback,
+> with an automated test suite, and built and tested on Linux, macOS and
+> Windows.
 
 ![lyst browsing the sample files: a CSV in table view, sorted; a gzipped VCF filtered and sorted; an Excel workbook's sheet and a BAM file as tables; Rust syntax highlighting and the hex view; then a VCF opened from inside a tar.gz](demo/lyst.gif)
 
@@ -47,15 +48,15 @@ some-command | lyst
 
 The keys to start with:
 
-| Key | Does |
-| --- | --- |
-| Arrows, PgUp/PgDn | move |
-| Enter | open a file or directory |
-| `F` or `/` | find (`A` or `n` again) |
-| `&` | show only lines matching a pattern |
+| Key                      | Does                                     |
+| ------------------------ | ---------------------------------------- |
+| Arrows, PgUp/PgDn        | move                                     |
+| Enter                    | open a file or directory                 |
+| `F` or `/`               | find (`A` or `n` again)                  |
+| `&`                      | show only lines matching a pattern       |
 | `←`/`→`, then `<` or `>` | in a table: pick a column and sort by it |
-| `h` | every key |
-| `X` or Esc | back; `Q` quits |
+| `h`                      | every key                                |
+| `X` or Esc               | back; `Q` quits                          |
 
 The [samples](samples/README.md) folder in this repository has small files in
 most of the formats lyst reads:
@@ -82,8 +83,8 @@ lyst samples/project.tar.gz   # an archive: Enter views a file, X returns
 - **Images, audio and video:** pictures drawn in the terminal (full resolution
   in kitty, Ghostty, iTerm2, WezTerm and others), and metadata such as EXIF and
   tags
-- **Anything else** that `lesspipe` or another `LESSOPEN` preprocessor can
-  turn into text, such as PDFs and Word documents
+- **Anything else** that `lesspipe` or another `LESSOPEN` preprocessor can turn
+  into text, such as PDFs and Word documents
 
 Large files open at once, and bgzip files of any size are read a block at a
 time. Other compressed files are read up to 1 GB.
@@ -92,19 +93,18 @@ time. Other compressed files are read up to 1 GB.
 
 - **File browser** like LIST's opening screen, with a preview pane, find by
   name, tagging, disk usage, recent directories and `ls` colors
-- **Viewer** with search (literal or regex), filtering, bookmarks, line
-  numbers, wrapping, and follow mode like `tail -f`
+- **Viewer** with search (literal or regex), filtering, bookmarks, line numbers,
+  wrapping, and follow mode like `tail -f`
 - **Hands off** to your editor (`V`), the default application (`O`) or a web
-  browser (`W`), and copies the line or file path to the clipboard, over SSH
-  too
-- **`=`** shows file information: size, lines, line endings, type, and what
-  a data file holds
+  browser (`W`), and copies the line or file path to the clipboard, over SSH too
+- **`=`** shows file information: size, lines, line endings, type, and what a
+  data file holds
 - **Acts like `cat`** when its output isn't a terminal
 
 ## Settings
 
-Options you always want can go in a settings file, `~/.config/lyst/config`,
-one command-line option per line:
+Options you always want can go in a settings file, `~/.config/lyst/config`, one
+command-line option per line:
 
 ```text
 # lyst settings
@@ -116,15 +116,16 @@ one command-line option per line:
 
 Options typed on the command line win, and each on/off option has an opposite
 (`--no-wrap`, `--ansi`, ...); `lyst --help` lists them. Like LIST's Alt-C
-"cloning", **Ctrl-S** or **Alt-C** saves the settings in effect as the
-defaults. (On macOS, Alt-C needs the terminal's Option key set to act as Meta.)
+"cloning", **Ctrl-S** or **Alt-C** saves the settings in effect as the defaults.
+(On macOS, Alt-C needs the terminal's Option key set to act as Meta.)
 
 ## Syntaxes and themes
 
-`K` picks a highlighting theme, shown on your file as you move through them.
-You can add Sublime Text syntaxes and themes in `~/.config/lyst/syntaxes/` and
-`themes/`. For example, [bioSyntax](https://github.com/bioSyntax/bioSyntax-sublime)
-for FASTA, FASTQ, SAM, VCF, BED, GTF, PDB and more:
+`K` picks a highlighting theme, shown on your file as you move through them. You
+can add Sublime Text syntaxes and themes in `~/.config/lyst/syntaxes/` and
+`themes/`. For example,
+[bioSyntax](https://github.com/bioSyntax/bioSyntax-sublime) for FASTA, FASTQ,
+SAM, VCF, BED, GTF, PDB and more:
 
 ```shell
 git clone https://github.com/bioSyntax/bioSyntax-sublime ~/.config/lyst/syntaxes/biosyntax
@@ -143,7 +144,8 @@ Built with [syntect](https://crates.io/crates/syntect) and
 [two-face](https://crates.io/crates/two-face) (bat's syntaxes and themes),
 [calamine](https://crates.io/crates/calamine) (spreadsheets),
 [noodles](https://github.com/zaeleus/noodles) (BAM and BCF),
-[image](https://crates.io/crates/image), [nom-exif](https://crates.io/crates/nom-exif),
+[image](https://crates.io/crates/image),
+[nom-exif](https://crates.io/crates/nom-exif),
 [lofty](https://crates.io/crates/lofty) and
 [infer](https://crates.io/crates/infer) (media and file types), and
 [crossterm](https://crates.io/crates/crossterm).

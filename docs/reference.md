@@ -1,8 +1,8 @@
 # lyst reference
 
-The details behind the [README](../README.md): what lyst recognizes, the
-limits you can run into, and the environment variables and files it uses.
-For keys, press `h` in lyst; for options, run `lyst --help`.
+The details behind the [README](../README.md): what lyst recognizes, the limits
+you can run into, and the environment variables and files it uses. For keys,
+press `h` in lyst; for options, run `lyst --help`.
 
 - [Table view](#table-view)
 - [Compressed files](#compressed-files)
@@ -28,212 +28,205 @@ Table view is on automatically for these files, compressed or not:
   `.outfmt6`), FASTA/FASTQ indexes (`.fai`), genePred and refFlat
 - MAF mutation annotation files (but not `##maf` multiple alignments)
 - Matrix Market `.mtx`, with its line of dimensions pinned at the top
-- output files named by their tools: 10x Genomics' `features.tsv`,
-  `genes.tsv` and `barcodes.tsv`, featureCounts (recognized by its first
-  line), salmon's `quant.sf`, RSEM's `.genes.results`/`.isoforms.results`,
-  and STAR's `SJ.out.tab` and `ReadsPerGene.out.tab`
+- output files named by their tools: 10x Genomics' `features.tsv`, `genes.tsv`
+  and `barcodes.tsv`, featureCounts (recognized by its first line), salmon's
+  `quant.sf`, RSEM's `.genes.results`/`.isoforms.results`, and STAR's
+  `SJ.out.tab` and `ReadsPerGene.out.tab`
 
-`D` turns it on for any file, guessing the separator: tab, comma,
-semicolon or `|`.
+`D` turns it on for any file, guessing the separator: tab, comma, semicolon or
+`|`.
 
 How tables are shown:
 
-- **Column names** come from the file's header line or, for formats without
-  one, from the format's specification (`QNAME`, `FLAG`, ... in SAM;
-  `qname`, `qlen`, ... in PAF). The status bar names the selected column.
+- **Column names** come from the file's header line or, for formats without one,
+  from the format's specification (`QNAME`, `FLAG`, ... in SAM; `qname`, `qlen`,
+  ... in PAF). The status bar names the selected column.
 - **Metadata lines** are shown as plain text: `##` in VCF, `@` in SAM,
   `track`/`browser` in BED, `psLayout` in PSL, `%` in Matrix Market. The
   `#CHROM` or `#chrom` line is the header.
-- **The header row** stays at the top as you scroll, and the first column
-  stays in view as you scroll right (`P` toggles that).
+- **The header row** stays at the top as you scroll, and the first column stays
+  in view as you scroll right (`P` toggles that).
 - **Wide fields** are cut off at 40 columns with `…`.
-- **CSV quoting** is handled within a line, but a quoted field containing a
-  line break ends the row there.
+- **CSV quoting** is handled within a line, but a quoted field containing a line
+  break ends the row there.
 - **Sorting** (`<` and `>`) orders numbers by value and text naturally, so
   `chr2` comes before `chr10`. Rows with equal keys keep their order.
 - **Filtering** (`&`) keeps the header.
 
 ## Compressed files
 
-gzip, bgzip, bzip2, xz and zstd are decompressed by lyst itself, from
-files, standard input or inside archives. They're recognized by their
-contents, not their names. The codec shows in the status bar and on the
-`=` page.
+gzip, bgzip, bzip2, xz and zstd are decompressed by lyst itself, from files,
+standard input or inside archives. They're recognized by their contents, not
+their names. The codec shows in the status bar and on the `=` page.
 
-- **bgzip** text files on disk, as tabix and bcftools use, are read a block
-  at a time, so any size opens at once. The `=` page shows how many blocks.
-- **Others** are decompressed into memory before being shown, up to 1 GB;
-  past that, the first 1 GB is shown, with a message.
-- **What's inside** is shown as it would be uncompressed: `calls.vcf.gz`
-  opens as a table, `project.tar.xz` as an archive listing, and
-  `counts.npy.gz` as a table.
+- **bgzip** text files on disk, as tabix and bcftools use, are read a block at a
+  time, so any size opens at once. The `=` page shows how many blocks.
+- **Others** are decompressed into memory before being shown, up to 1 GB; past
+  that, the first 1 GB is shown, with a message.
+- **What's inside** is shown as it would be uncompressed: `calls.vcf.gz` opens
+  as a table, `project.tar.xz` as an archive listing, and `counts.npy.gz` as a
+  table.
 - **Damaged or truncated** files show as much as can be decompressed.
-- **Preprocessors:** decompression comes first, unless the contents are
-  binary (a `.pdf.gz`, say); then the preprocessor gets the file, if it
-  takes it.
+- **Preprocessors:** decompression comes first, unless the contents are binary
+  (a `.pdf.gz`, say); then the preprocessor gets the file, if it takes it.
 - **Follow mode** isn't available for compressed files.
 
 ## Archives
 
-Zip and tar archives, plain or compressed (`.tar.gz`, `.tar.bz2`,
-`.tar.xz`, `.tar.zst`), open as a listing like `unzip -l` or `tar -tvf`: a
-table of mode, owner, size, compressed size (zip), date and name, which
-can be sorted and filtered. Enter views a file, `X` returns to the listing,
-and an archive inside an archive opens as a listing too.
+Zip and tar archives, plain or compressed (`.tar.gz`, `.tar.bz2`, `.tar.xz`,
+`.tar.zst`), open as a listing like `unzip -l` or `tar -tvf`: a table of mode,
+owner, size, compressed size (zip), date and name, which can be sorted and
+filtered. Enter views a file, `X` returns to the listing, and an archive inside
+an archive opens as a listing too.
 
-- Only the file chosen is read: in place from a plain tar (instant, any
-  size), decompressed on its own from a zip, and from a `.tar.gz` by
-  decompressing up to it, at about 1 GB of contents a second.
+- Only the file chosen is read: in place from a plain tar (instant, any size),
+  decompressed on its own from a zip, and from a `.tar.gz` by decompressing up
+  to it, at about 1 GB of contents a second.
 - Files over 1 GB inside a zip or `.tar.gz` aren't opened.
 - Other compressed tars are decompressed whole when opened.
-- Archives are recognized by their contents, not their names, and come
-  before a preprocessor.
+- Archives are recognized by their contents, not their names, and come before a
+  preprocessor.
 - Slow listings and opens show progress, and Esc cancels.
 
 ## Data files
 
 These are recognized by their contents and shown as tables. The `=` page
-describes what was read ("R data.frame x: 6 rows × 5 columns", "BAM file:
-8 alignments, 2 reference sequences"). A file that can't be read this way
-is shown as it is, with a message.
+describes what was read ("R data.frame x: 6 rows × 5 columns", "BAM file: 8
+alignments, 2 reference sequences"). A file that can't be read this way is shown
+as it is, with a message.
 
-- **Spreadsheets** (`.xlsx`, `.xls`, `.xlsb`, `.ods`) list their sheets;
-  Enter shows one. Cells show their values (a formula's last result), and
-  dates as `2024-03-04`.
-- **NumPy** `.npy` arrays, and `.npz` files of them, listed like a
-  workbook. 1-D arrays are a column, 2-D arrays rows and columns, and more
-  dimensions a row per index. Numbers, booleans, text and datetimes; not
-  pickled objects.
-- **R** `.rds` and `.RData` files (gzip, bzip2 or xz compressed, or not):
-  data frames and tibbles, matrices and vectors as tables, with factor
-  levels, dates and `NA`. Workspaces, lists and S4 objects list their
-  contents; functions and environments are only named.
+- **Spreadsheets** (`.xlsx`, `.xls`, `.xlsb`, `.ods`) list their sheets; Enter
+  shows one. Cells show their values (a formula's last result), and dates as
+  `2024-03-04`.
+- **NumPy** `.npy` arrays, and `.npz` files of them, listed like a workbook. 1-D
+  arrays are a column, 2-D arrays rows and columns, and more dimensions a row
+  per index. Numbers, booleans, text and datetimes; not pickled objects.
+- **R** `.rds` and `.RData` files (gzip, bzip2 or xz compressed, or not): data
+  frames and tibbles, matrices and vectors as tables, with factor levels, dates
+  and `NA`. Workspaces, lists and S4 objects list their contents; functions and
+  environments are only named.
 - **BAM and BCF** as the SAM or VCF text they hold, header included, like
-  `samtools view -h` or `bcftools view`, so they get table view, sorting
-  and filtering. Reading stops after 256 MB of text (about a million
-  short-read alignments), with a message. A damaged file shows the records
-  before the damage. Region queries using an index aren't supported.
+  `samtools view -h` or `bcftools view`, so they get table view, sorting and
+  filtering. Reading stops after 256 MB of text (about a million short-read
+  alignments), with a message. A damaged file shows the records before the
+  damage. Region queries using an index aren't supported.
 
 ## Images, audio and video
 
-Media files open as a table of their metadata, one row per field under a
-section (Image, Exif, GPS, Audio, ID3v2, Video, ...):
+Media files open as a table of their metadata, one row per field under a section
+(Image, Exif, GPS, Audio, ID3v2, Video, ...):
 
-- **Images** (JPEG, PNG, GIF, WebP, TIFF, CR2, BMP, HEIF/HEIC, AVIF,
-  JPEG XL, PSD, ICO): dimensions, and EXIF such as camera, exposure and
-  date taken, with the GPS position in decimal degrees.
-- **Audio** (MP3, FLAC, Ogg, Opus, WAV, AIFF, M4A, AAC, APE): duration,
-  bitrate, sample rate and channels, every tag, and embedded cover pictures
-  by type and size.
-- **Video** (MP4, QuickTime, M4V, Matroska, WebM, AVI): duration,
-  dimensions, creation date, camera and location where recorded, and an
-  MP4's audio track and tags.
+- **Images** (JPEG, PNG, GIF, WebP, TIFF, CR2, BMP, HEIF/HEIC, AVIF, JPEG XL,
+  PSD, ICO): dimensions, and EXIF such as camera, exposure and date taken, with
+  the GPS position in decimal degrees.
+- **Audio** (MP3, FLAC, Ogg, Opus, WAV, AIFF, M4A, AAC, APE): duration, bitrate,
+  sample rate and channels, every tag, and embedded cover pictures by type and
+  size.
+- **Video** (MP4, QuickTime, M4V, Matroska, WebM, AVI): duration, dimensions,
+  creation date, camera and location where recorded, and an MP4's audio track
+  and tags.
 
-JPEG, PNG, GIF, WebP, TIFF, BMP and ICO images open as their picture,
-fitted to the screen; `I` switches between the picture and the metadata.
+JPEG, PNG, GIF, WebP, TIFF, BMP and ICO images open as their picture, fitted to
+the screen; `I` switches between the picture and the metadata.
 
-- **Any terminal with color:** drawn with half-block characters, two pixels
-  to a character, in 24-bit color where `COLORTERM` is `truecolor` or
-  `24bit`, and in 256 colors otherwise.
+- **Any terminal with color:** drawn with half-block characters, two pixels to a
+  character, in 24-bit color where `COLORTERM` is `truecolor` or `24bit`, and in
+  256 colors otherwise.
 - **Terminals with an image protocol** (kitty, Ghostty, iTerm2, WezTerm,
-  Konsole, mintty, rio, Warp): the viewer shows the picture at full
-  resolution. Not inside tmux or screen. `LYST_GRAPHICS=off` keeps the half
-  blocks. The browser's preview pane always uses half blocks.
-- To see an image's bytes instead, give it on standard input:
-  `lyst < photo.jpg` shows a hex dump.
+  Konsole, mintty, rio, Warp): the viewer shows the picture at full resolution.
+  Not inside tmux or screen. `LYST_GRAPHICS=off` keeps the half blocks. The
+  browser's preview pane always uses half blocks.
+- To see an image's bytes instead, give it on standard input: `lyst < photo.jpg`
+  shows a hex dump.
 
 ## Input preprocessors
 
 lyst runs input preprocessors the way `less` does, from `LYST_OPEN` and
-`LYST_CLOSE`, or else `LESSOPEN` and `LESSCLOSE`, so `lesspipe` can show
-PDFs, Word documents and more. It supports `|cmd %s`, `||cmd %s`, the `|-`
+`LYST_CLOSE`, or else `LESSOPEN` and `LESSCLOSE`, so `lesspipe` can show PDFs,
+Word documents and more. It supports `|cmd %s`, `||cmd %s`, the `|-`
 standard-input forms, and the replacement-file form. The preprocessor's name
 appears in the status bar. `--no-preprocess` turns them off.
 
-- Text files of 64 MB or more are shown as they are, without the
-  preprocessor: it would pass them through unchanged, but lyst would have to
-  read all of its output to know that.
-- If a preprocessor's output is the file itself, or the file with colors
-  added, lyst shows the file instead, so it keeps its own highlighting and
-  follow mode.
+- Text files of 64 MB or more are shown as they are, without the preprocessor:
+  it would pass them through unchanged, but lyst would have to read all of its
+  output to know that.
+- If a preprocessor's output is the file itself, or the file with colors added,
+  lyst shows the file instead, so it keeps its own highlighting and follow mode.
 
 ## Large files
 
-Large files open at once. Their lines are counted while you look, and the
-status bar says "Line 1 of ≥ 341559" until that's done. Anything that needs
-lines not yet counted (`G`, a line number, a percentage, a search hit, a
-filter or a sort) counts as far as it needs to, showing progress after half
-a second; Esc stops it. Searching works through the file in pieces the
-same way.
+Large files open at once. Their lines are counted while you look, and the status
+bar says "Line 1 of ≥ 341559" until that's done. Anything that needs lines not
+yet counted (`G`, a line number, a percentage, a search hit, a filter or a sort)
+counts as far as it needs to, showing progress after half a second; Esc stops
+it. Searching works through the file in pieces the same way.
 
-- A filter keeps up to 1 GB of matching lines; past that it asks you to
-  filter more narrowly.
-- A sort takes up to 5 million rows; past that, filter first. Removing a
-  filter from rows too many to sort shows them in file order.
+- A filter keeps up to 1 GB of matching lines; past that it asks you to filter
+  more narrowly.
+- A sort takes up to 5 million rows; past that, filter first. Removing a filter
+  from rows too many to sort shows them in file order.
 
 ## Following and pipes
 
-- **Follow mode** (`T`, or `-f` on the command line) works like `tail -f`.
-  It notices when the file is rotated, truncated or rewritten, and shows the
-  new contents from the start. If the file goes missing, it waits for it,
-  like `tail -F`. It isn't available for standard input, compressed files,
-  archives, preprocessed files, or while filtered or sorted.
-- **Named pipes** and process substitution (`lyst <(grep PASS calls.vcf)`)
-  are read once, like standard input.
+- **Follow mode** (`T`, or `-f` on the command line) works like `tail -f`. It
+  notices when the file is rotated, truncated or rewritten, and shows the new
+  contents from the start. If the file goes missing, it waits for it, like
+  `tail -F`. It isn't available for standard input, compressed files, archives,
+  preprocessed files, or while filtered or sorted.
+- **Named pipes** and process substitution (`lyst <(grep PASS calls.vcf)`) are
+  read once, like standard input.
 
 ## The file browser
 
 - **Colors:** names are colored by file type as `ls` colors them: from
-  `LS_COLORS` (GNU ls; extensions too, if `dircolors` set them), else
-  `LSCOLORS` (BSD and macOS ls), else `ls`'s own defaults.
-  `--no-ls-colors` turns this off, and `--classic` keeps DOS colors.
-- **The preview pane** (`P` or `F6`, in windows at least 90 columns wide)
-  shows the selected file as the viewer does, but reads only as much as a
-  preview needs: the first 1 MB of a plain file, the first 4 MB of a
-  compressed one, and an archive's first 1,000 entries. Spreadsheets, NumPy
-  and R files over 50 MB aren't read, and named pipes and devices aren't
-  opened. Previews are read in the background once the selection stops
-  moving; the last few are kept, and F5 rereads them. A preprocessor gets
-  5 seconds (`--no-preview-preprocess` skips it). Enter views the file from
-  where the preview was scrolled to.
-- **The shell** (`#`) is `$SHELL`, or `cmd` on Windows, started in the
-  current directory with `LYST_SHELL=1` set. Exiting it returns to the
-  browser, which rereads the directory.
-- **Recent directories** (`J` with nothing typed) are remembered between
-  runs.
+  `LS_COLORS` (GNU ls; extensions too, if `dircolors` set them), else `LSCOLORS`
+  (BSD and macOS ls), else `ls`'s own defaults. `--no-ls-colors` turns this off,
+  and `--classic` keeps DOS colors.
+- **The preview pane** (`P` or `F6`, in windows at least 90 columns wide) shows
+  the selected file as the viewer does, but reads only as much as a preview
+  needs: the first 1 MB of a plain file, the first 4 MB of a compressed one, and
+  an archive's first 1,000 entries. Spreadsheets, NumPy and R files over 50 MB
+  aren't read, and named pipes and devices aren't opened. Previews are read in
+  the background once the selection stops moving; the last few are kept, and F5
+  rereads them. A preprocessor gets 5 seconds (`--no-preview-preprocess` skips
+  it). Enter views the file from where the preview was scrolled to.
+- **The shell** (`#`) is `$SHELL`, or `cmd` on Windows, started in the current
+  directory with `LYST_SHELL=1` set. Exiting it returns to the browser, which
+  rereads the directory.
+- **Recent directories** (`J` with nothing typed) are remembered between runs.
 
 ## Limits
 
-| What | Limit | Past it |
-| --- | --- | --- |
-| Compressed file, except bgzip text | 1 GB decompressed | the first 1 GB, with a message |
-| File inside a zip or `.tar.gz` | 1 GB | not opened |
-| BAM or BCF | 256 MB of text | the first records, with a message |
-| Data file converted to a table | 256 MB of text | the first rows, with a message |
-| Filter | 1 GB of matching lines | refused: filter more narrowly |
-| Sort | 5 million rows | refused: filter first |
-| Preprocessor, for text files | under 64 MB | shown without the preprocessor |
-| Preview of a plain file | 1 MB | the start |
-| Preview of a compressed file | 4 MB | the start |
-| Preview of an archive | 1,000 entries | the first 1,000 |
-| Preview of a spreadsheet, NumPy or R file | 50 MB | not read |
-| Preview's preprocessor | 5 seconds | stopped, with a message |
+| What                                      | Limit                  | Past it                           |
+| ----------------------------------------- | ---------------------- | --------------------------------- |
+| Compressed file, except bgzip text        | 1 GB decompressed      | the first 1 GB, with a message    |
+| File inside a zip or `.tar.gz`            | 1 GB                   | not opened                        |
+| BAM or BCF                                | 256 MB of text         | the first records, with a message |
+| Data file converted to a table            | 256 MB of text         | the first rows, with a message    |
+| Filter                                    | 1 GB of matching lines | refused: filter more narrowly     |
+| Sort                                      | 5 million rows         | refused: filter first             |
+| Preprocessor, for text files              | under 64 MB            | shown without the preprocessor    |
+| Preview of a plain file                   | 1 MB                   | the start                         |
+| Preview of a compressed file              | 4 MB                   | the start                         |
+| Preview of an archive                     | 1,000 entries          | the first 1,000                   |
+| Preview of a spreadsheet, NumPy or R file | 50 MB                  | not read                          |
+| Preview's preprocessor                    | 5 seconds              | stopped, with a message           |
 
 ## Environment variables
 
-| Variable | Use |
-| --- | --- |
-| `LYST_OPEN`, `LYST_CLOSE` | input preprocessor; take precedence over `LESSOPEN`/`LESSCLOSE` |
-| `LESSOPEN`, `LESSCLOSE` | input preprocessor, as `less` uses them |
-| `LYST_GRAPHICS` | `off` draws pictures with half blocks even where an image protocol is available |
-| `COLORTERM` | `truecolor` or `24bit`: pictures in 24-bit color |
-| `LS_COLORS`, `LSCOLORS` | the file browser's name colors |
-| `VISUAL`, `EDITOR` | the editor for `V` (else `vi`, or Notepad on Windows); may include arguments, like `code --wait` |
-| `BROWSER` | the web browser for `W` (else the system's default) |
-| `SHELL` | the shell for `#` in the browser |
-| `LYST_SHELL` | set to `1` in that shell |
-| `LYST_CONFIG_DIR` | the configuration directory (see below) |
-| `XDG_CONFIG_HOME` | the configuration directory's parent, if `LYST_CONFIG_DIR` isn't set |
+| Variable                  | Use                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| `LYST_OPEN`, `LYST_CLOSE` | input preprocessor; take precedence over `LESSOPEN`/`LESSCLOSE`                                  |
+| `LESSOPEN`, `LESSCLOSE`   | input preprocessor, as `less` uses them                                                          |
+| `LYST_GRAPHICS`           | `off` draws pictures with half blocks even where an image protocol is available                  |
+| `COLORTERM`               | `truecolor` or `24bit`: pictures in 24-bit color                                                 |
+| `LS_COLORS`, `LSCOLORS`   | the file browser's name colors                                                                   |
+| `VISUAL`, `EDITOR`        | the editor for `V` (else `vi`, or Notepad on Windows); may include arguments, like `code --wait` |
+| `BROWSER`                 | the web browser for `W` (else the system's default)                                              |
+| `SHELL`                   | the shell for `#` in the browser                                                                 |
+| `LYST_SHELL`              | set to `1` in that shell                                                                         |
+| `LYST_CONFIG_DIR`         | the configuration directory (see below)                                                          |
+| `XDG_CONFIG_HOME`         | the configuration directory's parent, if `LYST_CONFIG_DIR` isn't set                             |
 
 ## Files lyst reads and writes
 
@@ -243,13 +236,12 @@ lyst writes only two files:
   configuration directory, which is `$LYST_CONFIG_DIR`, else
   `$XDG_CONFIG_HOME/lyst`, else `~/.config/lyst`. Other lines in the file,
   comments included, are kept.
-- **Recent directories**, for the browser's `J`:
-  `~/.local/state/lyst/dirs`.
+- **Recent directories**, for the browser's `J`: `~/.local/state/lyst/dirs`.
 
 It also reads, from the configuration directory:
 
-- `syntaxes/`: Sublime Text `.sublime-syntax` files, in subfolders too.
-  They take priority over built-in syntaxes for the same extension. A
+- `syntaxes/`: Sublime Text `.sublime-syntax` files, in subfolders too. They
+  take priority over built-in syntaxes for the same extension. A
   `foo.sublime-settings` beside `foo.sublime-syntax` that names a
   `"color_scheme"` gives files in that syntax that theme, unless you pass
   `--theme`.

@@ -1,6 +1,10 @@
 # Plan: a simpler README
 
-Status: **agreed** (December 2026), not started.
+Status: **done** (December 2026, branch `simplify-readme`). The README is
+149 lines, not 130: the key table and code blocks take more lines than
+prose. The detail is in `docs/reference.md`, and two facts that had no home
+(follow mode's handling of rotated files, and named pipes) were added
+there. The help's "see the README" points at the reference.
 
 ## Problem
 

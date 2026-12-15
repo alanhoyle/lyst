@@ -49,7 +49,7 @@ Settings: options are also read from a settings file, one per line, before the c
 `config` in $LYST_CONFIG_DIR, else $XDG_CONFIG_HOME/lyst, else ~/.config/lyst. Ctrl-S or Alt-C\n\
 in lyst saves the current settings there. Each on/off option has an opposite to override it:\n\
 --no-wrap, --no-numbers, --no-hex, --no-regex, --highlight, --ansi, --mouse, --no-classic,\n\
---no-wide, --no-preview, --preview-preprocess, --no-hidden, --preprocess, --ls-colors."
+--no-wide, --no-preview, --preview-preprocess, --no-reverse-sort, --no-hidden, --preprocess, --ls-colors."
 )]
 struct Cli {
     /// Files to view, or a directory to browse (default: browse the current directory)
@@ -144,6 +144,11 @@ struct Cli {
     /// Sort the file browser by name, extension, size or date (change with F2)
     #[arg(long, value_enum, value_name = "BY", default_value_t = browser::Sort::Name)]
     sort: browser::Sort,
+    /// Reverse the file browser's sort; directories still come first (toggle with R)
+    #[arg(long, overrides_with = "no_reverse_sort")]
+    reverse_sort: bool,
+    #[arg(long, hide = true, overrides_with = "reverse_sort")]
+    no_reverse_sort: bool,
     /// Show dotfiles in the file browser (toggle with F3)
     #[arg(long, overrides_with = "no_hidden")]
     hidden: bool,
@@ -248,8 +253,8 @@ fn main() -> ExitCode {
         ansi: !cli.no_ansi,
     };
 
-    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).hidden(cli.hidden).colored(!cli.no_ls_colors).previewing(cli.preview)
-        .preprocessing_previews(!cli.no_preview_preprocess);
+    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).reversed(cli.reverse_sort).hidden(cli.hidden)
+        .colored(!cli.no_ls_colors).previewing(cli.preview).preprocessing_previews(!cli.no_preview_preprocess);
     if let Some(dir) = browse_dir {
         if !io::stdout().is_terminal() {
             eprintln!("lyst: the file browser needs a terminal");

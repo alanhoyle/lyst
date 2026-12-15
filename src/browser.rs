@@ -26,6 +26,8 @@ const LIST_MIN_WIDTH: usize = 40;
 #[derive(Clone, Copy)]
 pub struct Prefs {
     sort: Sort,
+    /// Sort in the opposite order (directories still come first).
+    reverse: bool,
     show_hidden: bool,
     /// Multi-column view instead of one line per file.
     pub wide: bool,
@@ -39,7 +41,7 @@ pub struct Prefs {
 
 impl Prefs {
     pub fn new(wide: bool) -> Self {
-        Prefs { sort: Sort::Name, show_hidden: false, wide, colors: true, preview: false, preview_preprocess: true }
+        Prefs { sort: Sort::Name, reverse: false, show_hidden: false, wide, colors: true, preview: false, preview_preprocess: true }
     }
 
     pub fn previewing(self, preview: bool) -> Self {
@@ -58,12 +60,20 @@ impl Prefs {
         Prefs { sort, ..self }
     }
 
+    pub fn reversed(self, reverse: bool) -> Self {
+        Prefs { reverse, ..self }
+    }
+
     pub fn hidden(self, show_hidden: bool) -> Self {
         Prefs { show_hidden, ..self }
     }
 
     pub fn sort(&self) -> Sort {
         self.sort
+    }
+
+    pub fn reverse(&self) -> bool {
+        self.reverse
     }
 
     pub fn show_hidden(&self) -> bool {
@@ -190,6 +200,7 @@ FILES
 
 DISPLAY
   F2                        sort by name, extension, size or date
+  R                         reverse the sort (directories stay first)
   F3                        show or hide dotfiles
   F4                        one line per file, or columns
   F5 or Ctrl-R              reread the directory
@@ -235,6 +246,8 @@ pub struct Browser {
     sel: usize,
     top: usize,
     sort: Sort,
+    /// Sort in the opposite order; directories still come first.
+    reverse: bool,
     show_hidden: bool,
     wide: bool,
     /// Whether the preview pane is on (it's hidden in narrow windows).
@@ -292,6 +305,7 @@ impl Browser {
             sel: 0,
             top: 0,
             sort: prefs.sort,
+            reverse: prefs.reverse,
             show_hidden: prefs.show_hidden,
             wide: prefs.wide,
             preview: prefs.preview,
@@ -361,11 +375,12 @@ impl Browser {
             let color = self.colors.as_ref().and_then(|c| c.entry(&e, self.theme.text));
             entries.push(Entry::new(name, path, meta.is_dir(), is_link, Some(&meta), color));
         }
-        let sort = self.sort;
+        let (sort, reverse) = (self.sort, self.reverse);
         entries.sort_by(|a, b| {
+            // Directories come first, in either order.
             b.is_dir.cmp(&a.is_dir).then_with(|| {
                 let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
-                match sort {
+                let order = match sort {
                     // Directory sizes and extensions aren't meaningful; keep them alphabetical.
                     _ if a.is_dir => Ordering::Equal,
                     Sort::Name => Ordering::Equal,
@@ -373,7 +388,8 @@ impl Browser {
                     Sort::Size => b.size.cmp(&a.size),
                     Sort::Date => b.modified.cmp(&a.modified),
                 }
-                .then_with(by_name)
+                .then_with(by_name);
+                if reverse { order.reverse() } else { order }
             })
         });
         if let Some(parent) = self.dir.parent() {
@@ -485,6 +501,7 @@ impl Browser {
     pub fn prefs(&self) -> Prefs {
         Prefs {
             sort: self.sort,
+            reverse: self.reverse,
             show_hidden: self.show_hidden,
             wide: self.wide,
             colors: self.colors.is_some(),
@@ -799,6 +816,7 @@ impl Browser {
             KeyCode::Left | KeyCode::Backspace if self.find.is_none() => self.parent(),
             KeyCode::F(4) => self.wide = !self.wide,
             KeyCode::F(2) => self.cycle_sort(),
+            KeyCode::Char('r' | 'R') if !ctrl => self.reverse_sort(),
             KeyCode::F(3) => {
                 self.show_hidden = !self.show_hidden;
                 self.refresh();
@@ -1045,6 +1063,11 @@ impl Browser {
         self.refresh();
     }
 
+    fn reverse_sort(&mut self) {
+        self.reverse = !self.reverse;
+        self.refresh();
+    }
+
     pub fn draw(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.drop_stale_usage();
         let rows = self.rows();
@@ -1074,8 +1097,9 @@ impl Browser {
                 format!("{tagged}{} matches{more}{busy} ", f.total)
             }
             None => format!(
-                "{tagged}{dirs} dirs  {files} files  {total}  Sort: {}{} ",
+                "{tagged}{dirs} dirs  {files} files  {total}  Sort: {}{}{} ",
                 self.sort.label(),
+                if self.reverse { ", reversed" } else { "" },
                 if self.show_hidden { "  +hidden" } else { "" }
             ),
         };
@@ -1570,6 +1594,38 @@ mod tests {
         b.show_hidden = true;
         b.refresh();
         assert_eq!(labels(&b), ["..", "Zeta/", ".hidden", "A.md", "b.txt", "c.rs"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reverse_sort_keeps_directories_first() {
+        let dir = fixture("reverse");
+        fs::create_dir_all(dir.join("alpha")).unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(labels(&b), ["..", "alpha/", "Zeta/", "A.md", "b.txt", "c.rs"]);
+
+        b.on_key(key('R'));
+        assert!(b.prefs().reverse());
+        assert_eq!(labels(&b), ["..", "Zeta/", "alpha/", "c.rs", "b.txt", "A.md"]);
+
+        let order = |b: &mut Browser, sort| {
+            b.sort = sort;
+            b.refresh();
+            labels(b)
+        };
+        // Smallest first; extensions Z to A.
+        assert_eq!(order(&mut b, Sort::Size), ["..", "Zeta/", "alpha/", "A.md", "b.txt", "c.rs"]);
+        assert_eq!(order(&mut b, Sort::Ext), ["..", "Zeta/", "alpha/", "b.txt", "c.rs", "A.md"]);
+
+        // Lower case r toggles back.
+        b.on_key(key('r'));
+        assert!(!b.prefs().reverse());
+        assert_eq!(labels(&b), ["..", "alpha/", "Zeta/", "A.md", "c.rs", "b.txt"]);
+
+        // The setting carries over when the browser is reopened.
+        let b = Browser::new(&dir, false, Prefs::new(false).sorted(Sort::Size).reversed(true)).unwrap();
+        assert_eq!(labels(&b), ["..", "Zeta/", "alpha/", "A.md", "b.txt", "c.rs"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

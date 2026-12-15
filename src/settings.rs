@@ -80,6 +80,7 @@ pub struct Settings {
     pub wide: bool,
     pub preview: bool,
     pub sort: Sort,
+    pub reverse_sort: bool,
     pub hidden: bool,
 }
 
@@ -100,6 +101,7 @@ impl Default for Settings {
             wide: false,
             preview: false,
             sort: Sort::Name,
+            reverse_sort: false,
             hidden: false,
         }
     }
@@ -110,8 +112,8 @@ impl Default for Settings {
 const MANAGED: &[&str] = &[
     "--wrap", "-w", "--no-wrap", "--numbers", "-n", "--no-numbers", "--tabs", "-t", "--encoding", "-e", "--regex",
     "-r", "--no-regex", "--no-syntax", "--highlight", "--theme", "--no-ansi", "--ansi", "--no-mouse", "--mouse",
-    "--classic", "--no-classic", "--wide", "--no-wide", "--preview", "--no-preview", "--sort", "--hidden",
-    "--no-hidden",
+    "--classic", "--no-classic", "--wide", "--no-wide", "--preview", "--no-preview", "--sort",
+    "--reverse-sort", "--no-reverse-sort", "--hidden", "--no-hidden",
 ];
 
 const HEADER: &str = "\
@@ -140,6 +142,7 @@ impl Settings {
         flag(self.classic, d.classic, "--classic", "--no-classic");
         flag(self.wide, d.wide, "--wide", "--no-wide");
         flag(self.preview, d.preview, "--preview", "--no-preview");
+        flag(self.reverse_sort, d.reverse_sort, "--reverse-sort", "--no-reverse-sort");
         flag(self.hidden, d.hidden, "--hidden", "--no-hidden");
         if self.tabs != d.tabs {
             v.push(format!("--tabs={}", self.tabs));
@@ -242,12 +245,22 @@ mod tests {
             tabs: 4,
             encoding: Encoding::Cp437,
             sort: Sort::Ext,
+            reverse_sort: true,
             theme: Some("Solarized (dark)".into()),
             ..Settings::default()
         };
         assert_eq!(
             s.options(),
-            ["--wrap", "--no-syntax", "--no-mouse", "--tabs=4", "--encoding=cp437", "--sort=ext", "--theme=Solarized (dark)"]
+            [
+                "--wrap",
+                "--no-syntax",
+                "--no-mouse",
+                "--reverse-sort",
+                "--tabs=4",
+                "--encoding=cp437",
+                "--sort=ext",
+                "--theme=Solarized (dark)"
+            ]
         );
     }
 

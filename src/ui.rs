@@ -171,6 +171,7 @@ impl Ui {
             wide: prefs.wide,
             preview: prefs.preview,
             sort: prefs.sort(),
+            reverse_sort: prefs.reverse(),
             hidden: prefs.show_hidden(),
         }
     }

@@ -4,6 +4,9 @@
 //! color, unlike the kitty and sixel image protocols, and draws like text,
 //! so the pane needs nothing special to replace it.
 //!
+//! In a terminal that speaks kitty's or iTerm2's image protocol, the
+//! viewer (not the preview pane) shows images at full resolution instead.
+//!
 //! Decoding and scaling are done by the `image` crate. Formats it doesn't
 //! read (HEIF, AVIF, JPEG XL, PSD, raw camera files) keep their metadata
 //! table only.
@@ -11,6 +14,8 @@
 use crossterm::style::Color;
 use image::{DynamicImage, ImageDecoder, ImageReader, imageops::FilterType};
 use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// An RGB color, or `None` for a transparent pixel.
 pub type Pixel = Option<[u8; 3]>;
@@ -94,6 +99,177 @@ fn fit(img: &DynamicImage, cols: usize, rows: usize) -> Picture {
     };
     let rows = (0..h.div_ceil(2)).map(|cy| (0..w).map(|x| (pixel(x, cy * 2), pixel(x, cy * 2 + 1))).collect()).collect();
     Picture { size, rows }
+}
+
+/// A terminal protocol that shows images pixel for pixel, rather than in
+/// half blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Graphics {
+    /// kitty's graphics protocol (kitty, Ghostty, Konsole).
+    Kitty,
+    /// iTerm2's inline images (iTerm2, WezTerm, mintty, rio, Warp).
+    Iterm,
+}
+
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+static DETECTED: OnceLock<Option<Graphics>> = OnceLock::new();
+/// Whether a picture sent with `Graphics` is on screen now.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+/// Bumped whenever the screen is cleared or painted over, so a picture
+/// that was sent before is sent again.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The id lyst's kitty image has: sending another with it replaces it.
+const KITTY_ID: u32 = 1_597_431;
+
+/// Lets the viewer ask the terminal about image protocols, which it does
+/// only on a real terminal (not in tests). `LYST_GRAPHICS=off` keeps the
+/// half blocks.
+pub fn allow_graphics() {
+    ALLOWED.store(std::env::var_os("LYST_GRAPHICS").is_none_or(|v| v != "off"), Ordering::Relaxed);
+}
+
+/// The image protocol the terminal speaks, if any. Asked once, the first
+/// time an image is viewed: kitty's is found by a query the terminal
+/// answers, iTerm's by the terminal's name. Not inside tmux or screen,
+/// which don't pass the pictures through.
+pub fn graphics() -> Option<Graphics> {
+    if !ALLOWED.load(Ordering::Relaxed) {
+        return None;
+    }
+    *DETECTED.get_or_init(|| {
+        if std::env::var_os("TMUX").is_some() || std::env::var("TERM").is_ok_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
+            None
+        } else if viuer::is_iterm_supported() {
+            Some(Graphics::Iterm)
+        } else if viuer::get_kitty_support() != viuer::KittySupport::None {
+            Some(Graphics::Kitty)
+        } else {
+            None
+        }
+    })
+}
+
+/// The size of a character cell in pixels, if the terminal says.
+pub fn cell_pixels() -> Option<(u32, u32)> {
+    let s = crossterm::terminal::window_size().ok()?;
+    let (w, h, c, r) = (u32::from(s.width), u32::from(s.height), u32::from(s.columns), u32::from(s.rows));
+    (w >= c && h >= r && c > 0 && r > 0).then(|| (w / c, h / r))
+}
+
+/// Counts screen clears: a picture is sent again after one.
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Relaxed)
+}
+
+/// The screen was cleared or painted over: a picture sent before is gone,
+/// or partly covered.
+pub fn screen_changed() {
+    SHOWN.store(false, Ordering::Relaxed);
+    EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Takes a picture sent with `Graphics` off the screen, before text is
+/// drawn where it was. kitty draws its images over text, so they're
+/// deleted; iTerm's are overwritten by the text itself.
+pub fn hide(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    if SHOWN.load(Ordering::Relaxed) {
+        if graphics() == Some(Graphics::Kitty) {
+            write!(out, "\x1b_Ga=d,d=I,i={KITTY_ID},q=2\x1b\\")?;
+        }
+        screen_changed();
+    }
+    Ok(())
+}
+
+/// A picture ready to send to the terminal with an image protocol.
+pub struct Graphic {
+    /// Its size in cells.
+    pub cells: (usize, usize),
+    /// The escape sequence that draws it at the cursor.
+    pub escape: Vec<u8>,
+}
+
+impl Graphic {
+    /// Sends it, its top left corner at the cursor, and remembers it's
+    /// on screen.
+    pub fn send(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        out.write_all(&self.escape)?;
+        SHOWN.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl Decoded {
+    /// The picture at full resolution, scaled to fit `cols` × `rows`
+    /// cells of `cell` pixels (guessed when the terminal doesn't say),
+    /// never bigger than its own size.
+    pub fn graphic(&self, g: Graphics, cols: usize, rows: usize, cell: Option<(u32, u32)>) -> Graphic {
+        let (cw, ch) = cell.unwrap_or((8, 16));
+        let (cols, rows) = (cols.max(1) as u32, rows.max(1) as u32);
+        let (iw, ih) = (self.img.width().max(1), self.img.height().max(1));
+        // The decoded image may have been shrunk: don't grow it past the
+        // file's own size.
+        let grow = f64::from(self.size.0) / f64::from(iw);
+        let scale = (f64::from(cols * cw) / f64::from(iw)).min(f64::from(rows * ch) / f64::from(ih)).min(grow);
+        let (pw, ph) = (((f64::from(iw) * scale).round() as u32).max(1), ((f64::from(ih) * scale).round() as u32).max(1));
+        let cells = (pw.div_ceil(cw).clamp(1, cols) as usize, ph.div_ceil(ch).clamp(1, rows) as usize);
+        let img = if (pw, ph) == (iw, ih) { self.img.clone() } else { self.img.resize_exact(pw, ph, FilterType::CatmullRom) };
+        let png = encode_png(&img);
+        let escape = match g {
+            Graphics::Kitty => kitty(&png, cell.is_none().then_some(cells)),
+            Graphics::Iterm => iterm(&png, cells),
+        };
+        Graphic { cells, escape }
+    }
+}
+
+/// `img` as a PNG file, compressed quickly: it's only sent to the terminal.
+fn encode_png(img: &DynamicImage) -> Vec<u8> {
+    use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
+    let mut png = Vec::new();
+    let encoder = PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive);
+    let result = if img.color().has_alpha() { img.to_rgba8().write_with_encoder(encoder) } else { img.to_rgb8().write_with_encoder(encoder) };
+    result.map(|()| png).unwrap_or_default()
+}
+
+/// kitty's escape for a PNG, sent in chunks of 4096 base64 bytes as the
+/// protocol asks. The cursor stays put (`C=1`) and the terminal doesn't
+/// answer (`q=2`), so no reply turns up as keys. `cells` stretches it to
+/// that many cells, when their size in pixels isn't known.
+fn kitty(png: &[u8], cells: Option<(usize, usize)>) -> Vec<u8> {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    let mut out = Vec::with_capacity(data.len() + data.len() / 4096 * 16 + 64);
+    let chunks: Vec<&[u8]> = data.as_bytes().chunks(4096).collect();
+    let n = chunks.len().max(1);
+    for i in 0..n {
+        let more = u8::from(i + 1 < n);
+        if i == 0 {
+            out.extend_from_slice(format!("\x1b_Ga=T,f=100,i={KITTY_ID},q=2,C=1").as_bytes());
+            if let Some((c, r)) = cells {
+                out.extend_from_slice(format!(",c={c},r={r}").as_bytes());
+            }
+            out.extend_from_slice(format!(",m={more};").as_bytes());
+        } else {
+            out.extend_from_slice(format!("\x1b_Gm={more};").as_bytes());
+        }
+        out.extend_from_slice(chunks.get(i).copied().unwrap_or_default());
+        out.extend_from_slice(b"\x1b\\");
+    }
+    out
+}
+
+/// iTerm2's escape for a PNG, fitted to `cells` and leaving the cursor
+/// where it was.
+fn iterm(png: &[u8], (c, r): (usize, usize)) -> Vec<u8> {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    format!(
+        "\x1b]1337;File=inline=1;size={};width={c};height={r};preserveAspectRatio=1;doNotMoveCursor=1:{data}\x07",
+        png.len()
+    )
+    .into_bytes()
 }
 
 impl Picture {
@@ -185,6 +361,35 @@ mod tests {
         let tall = RgbaImage::from_pixel(10, 100, Rgba([0, 0, 0, 255]));
         let p = fit(&DynamicImage::ImageRgba8(tall), 80, 10);
         assert_eq!((p.rows.len(), p.rows[0].len()), (10, 2));
+    }
+
+    #[test]
+    fn graphics_fit_the_text_area_in_whole_cells() {
+        // 400 × 100 pixels, in cells of 10 × 20 pixels.
+        let decoded = Decoded { img: DynamicImage::ImageRgb8(image::RgbImage::new(400, 100)), size: (400, 100) };
+        // Fits 20 columns: 200 × 50 pixels, 20 × 3 cells.
+        let g = decoded.graphic(Graphics::Kitty, 20, 20, Some((10, 20)));
+        assert_eq!(g.cells, (20, 3));
+        let s = String::from_utf8(g.escape).unwrap();
+        assert!(s.starts_with(&format!("\x1b_Ga=T,f=100,i={KITTY_ID},q=2,C=1,m=")) && s.ends_with("\x1b\\"));
+        // Never grown past its own size: 40 × 5 cells.
+        let g = decoded.graphic(Graphics::Iterm, 200, 200, Some((10, 20)));
+        assert_eq!(g.cells, (40, 5));
+        let s = String::from_utf8(g.escape).unwrap();
+        assert!(s.starts_with("\x1b]1337;File=inline=1;") && s.contains(";width=40;height=5;") && s.ends_with('\x07'));
+        // Without the cell size, kitty is told how many cells to fill.
+        let g = decoded.graphic(Graphics::Kitty, 20, 20, None);
+        assert!(String::from_utf8(g.escape).unwrap().contains(&format!(",c={},r={},", g.cells.0, g.cells.1)));
+
+        // A big picture goes in chunks of 4096 bytes.
+        let noise = image::RgbImage::from_fn(300, 300, |x, y| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]));
+        let decoded = Decoded { img: DynamicImage::ImageRgb8(noise), size: (300, 300) };
+        let s = String::from_utf8(decoded.graphic(Graphics::Kitty, 100, 100, Some((10, 20))).escape).unwrap();
+        let chunks: Vec<&str> = s.split("\x1b\\").filter(|c| !c.is_empty()).collect();
+        assert!(chunks.len() > 2);
+        assert!(chunks[1..chunks.len() - 1].iter().all(|c| c.starts_with("\x1b_Gm=1;")));
+        assert!(chunks.last().unwrap().starts_with("\x1b_Gm=0;"));
+        assert!(chunks.iter().all(|c| c.split_once(';').unwrap().1.len() <= 4096));
     }
 
     #[test]

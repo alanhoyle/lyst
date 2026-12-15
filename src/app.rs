@@ -496,7 +496,17 @@ struct Image {
     fitted: Option<((usize, usize), crate::picture::Picture)>,
     /// Shown rather than the metadata table (I switches).
     on: bool,
+    /// At full resolution, for a terminal with an image protocol: where it
+    /// was made for (the text area and cell size) and the picture.
+    graphic: Option<(GraphicKey, crate::picture::Graphic)>,
+    /// Where it was last sent, and the screen's epoch then: not sent again
+    /// while both are the same.
+    sent: Option<(GraphicKey, u64)>,
 }
+
+/// The text area a full-resolution picture was made for: its left column,
+/// top row, columns and rows, and the cell size in pixels.
+type GraphicKey = (usize, usize, usize, usize, Option<(u32, u32)>);
 
 /// The original document behind a filtered or sorted one.
 struct Derived {
@@ -767,7 +777,12 @@ impl App {
         }
         let name = path.display().to_string();
         match crate::preprocess::with_progress("Decoding", &name, move |_| crate::picture::decode(&path)) {
-            Ok(Ok(decoded)) => self.view.image = Some(Box::new(Image { decoded, fitted: None, on: true })),
+            Ok(Ok(decoded)) => {
+                // Asks the terminal about image protocols now, the first
+                // time, rather than in the middle of drawing.
+                crate::picture::graphics();
+                self.view.image = Some(Box::new(Image { decoded, fitted: None, on: true, graphic: None, sent: None }));
+            }
             Ok(Err(e)) => self.flash(format!("Can't show the picture: {e}")),
             Err(e) => self.flash(format!("Not showing the picture: {e}")),
         }
@@ -793,6 +808,12 @@ impl App {
 
     /// The picture, scaled to fit the text area and centered in it.
     fn draw_picture(&mut self, out: &mut impl Write) -> io::Result<()> {
+        // The theme picker is drawn over the text area: kitty would draw
+        // the picture over the picker, so half blocks stand in meanwhile.
+        if let Some(g) = crate::picture::graphics().filter(|_| !matches!(self.mode, Mode::Themes(_))) {
+            return self.draw_graphic(out, g);
+        }
+        crate::picture::hide(out)?;
         let (cols, rows) = (self.width, self.text_rows());
         if let Some(img) = self.view.image.as_mut()
             && img.fitted.as_ref().is_none_or(|(size, _)| *size != (cols, rows))
@@ -809,6 +830,35 @@ impl App {
                 crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
             }
             p.finish(out, self.row(y), self.theme.text)?;
+        }
+        Ok(())
+    }
+
+    /// The picture at full resolution, with the terminal's image protocol.
+    /// It's sent once and left on screen: only when the text area moves or
+    /// changes size, or something was drawn over it, is it sent again.
+    fn draw_graphic(&mut self, out: &mut impl Write, g: crate::picture::Graphics) -> io::Result<()> {
+        let (cols, rows) = (self.width, self.text_rows());
+        let key: GraphicKey = (self.left, self.top, cols, rows, crate::picture::cell_pixels());
+        let first_row = self.row(0);
+        let Some(img) = self.view.image.as_mut() else { return Ok(()) };
+        if img.sent == Some((key, crate::picture::epoch())) {
+            return Ok(());
+        }
+        if img.graphic.as_ref().is_none_or(|(k, _)| *k != key) {
+            img.graphic = Some((key, img.decoded.graphic(g, cols, rows, key.4)));
+        }
+        crate::picture::hide(out)?;
+        for y in 0..rows {
+            Painter::new_at(self.left, cols).finish(out, first_row + y, self.theme.text)?;
+        }
+        let Some((_, graphic)) = self.view.image.as_ref().and_then(|i| i.graphic.as_ref()) else { return Ok(()) };
+        let x = self.left + cols.saturating_sub(graphic.cells.0) / 2;
+        let y = first_row + rows.saturating_sub(graphic.cells.1) / 2;
+        queue!(out, cursor::MoveTo(x as u16, y as u16))?;
+        graphic.send(out)?;
+        if let Some(img) = self.view.image.as_mut() {
+            img.sent = Some((key, crate::picture::epoch()));
         }
         Ok(())
     }
@@ -2248,7 +2298,9 @@ impl App {
     pub fn draw(&mut self, out: &mut impl Write) -> io::Result<()> {
         queue!(out, terminal::BeginSynchronizedUpdate, cursor::Hide)?;
         if self.full_redraw {
+            crate::picture::hide(out)?;
             queue!(out, terminal::Clear(terminal::ClearType::All))?;
+            crate::picture::screen_changed();
             self.full_redraw = false;
         }
         if let Some(text) = self.clipboard.take() {
@@ -2265,9 +2317,20 @@ impl App {
     /// The text area: the text, table, hex dump or help page.
     fn draw_body(&mut self, out: &mut impl Write) -> io::Result<()> {
         match self.mode {
+            _ if self.picture_on() && !matches!(self.mode, Mode::Help { .. } | Mode::Info { .. }) => self.draw_picture(out)?,
+            _ => {
+                crate::picture::hide(out)?;
+                self.draw_text_area(out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The text area, when no picture is shown.
+    fn draw_text_area(&mut self, out: &mut impl Write) -> io::Result<()> {
+        match self.mode {
             Mode::Help { scroll } | Mode::Info { scroll } => self.draw_page(out, scroll)?,
             _ if self.view.hex => self.draw_hex(out)?,
-            _ if self.picture_on() => self.draw_picture(out)?,
             _ if self.view.table.is_some() => {
                 self.normalize();
                 self.draw_table(out)?;

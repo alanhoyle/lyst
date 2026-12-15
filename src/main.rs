@@ -398,6 +398,8 @@ fn run(app: &mut Ui) -> io::Result<()> {
 
 fn enter_terminal(mouse: bool) -> io::Result<()> {
     terminal::enable_raw_mode()?;
+    picture::allow_graphics();
+    picture::screen_changed();
     preprocess::set_feedback(preprocess::Feedback::Screen);
     execute!(io::stdout(), terminal::EnterAlternateScreen, terminal::DisableLineWrap, cursor::Hide)?;
     if mouse {
@@ -408,6 +410,7 @@ fn enter_terminal(mouse: bool) -> io::Result<()> {
 
 fn leave_terminal() {
     preprocess::set_feedback(preprocess::Feedback::None);
+    let _ = picture::hide(&mut io::stdout());
     let _ = execute!(
         io::stdout(),
         event::DisableMouseCapture,

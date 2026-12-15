@@ -133,6 +133,12 @@ pub fn allow_graphics() {
 /// time an image is viewed: kitty's is found by a query the terminal
 /// answers, iTerm's by the terminal's name. Not inside tmux or screen,
 /// which don't pass the pictures through.
+///
+/// On Windows kitty's isn't asked about: no Windows terminal speaks it, and
+/// viuer reads the answer to its query with the `console` crate, which on
+/// Windows hands an escape sequence back as separate keys. viuer then never
+/// sees the end of the answer and waits until a key without a character
+/// (Ctrl, PgDn, a function key) is pressed.
 pub fn graphics() -> Option<Graphics> {
     if !ALLOWED.load(Ordering::Relaxed) {
         return None;
@@ -142,12 +148,24 @@ pub fn graphics() -> Option<Graphics> {
             None
         } else if viuer::is_iterm_supported() {
             Some(Graphics::Iterm)
-        } else if viuer::get_kitty_support() != viuer::KittySupport::None {
+        } else if kitty_supported() {
             Some(Graphics::Kitty)
         } else {
             None
         }
     })
+}
+
+/// Whether the terminal answers kitty's graphics query.
+#[cfg(not(windows))]
+fn kitty_supported() -> bool {
+    viuer::get_kitty_support() != viuer::KittySupport::None
+}
+
+/// See `graphics`: the query would hang on Windows.
+#[cfg(windows)]
+fn kitty_supported() -> bool {
+    false
 }
 
 /// The size of a character cell in pixels, if the terminal says.

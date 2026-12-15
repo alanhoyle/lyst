@@ -134,8 +134,9 @@ the screen; `I` switches between the picture and the metadata.
   256 colors otherwise.
 - **Terminals with an image protocol** (kitty, Ghostty, iTerm2, WezTerm,
   Konsole, mintty, rio, Warp): the viewer shows the picture at full resolution.
-  Not inside tmux or screen. `LYST_GRAPHICS=off` keeps the half blocks. The
-  browser's preview pane always uses half blocks.
+  Not inside tmux or screen. On Windows only the iTerm2 protocol is used
+  (WezTerm, mintty); kitty's isn't asked about. `LYST_GRAPHICS=off` keeps the
+  half blocks. The browser's preview pane always uses half blocks.
 - To see an image's bytes instead, give it on standard input: `lyst < photo.jpg`
   shows a hex dump.
 

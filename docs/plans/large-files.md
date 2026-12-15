@@ -1,7 +1,7 @@
 # Plan: lazy random access for huge and compressed files
 
 Status: **in progress** (planned November 2026; phase 1 started December
-2026 on the `large-files` branch, with step 2 done).
+2026 on the `large-files` branch, with steps 2 and 3 done).
 
 ## Problem
 
@@ -75,6 +75,26 @@ it makes huge uncompressed files fast and light.
    - Jumps past the indexed part (`G`, `L` with a large number, `90%`) show
      progress and wait for it; Esc cancels.
    - `View.top_line` must cope with a line count that's still growing.
+   **Done**, without a thread:
+   - A document counts its first 16 MB of lines when made (`doc::FIRST`);
+     one that small is counted whole, as before.
+   - The rest is counted a piece at a time on the main thread. `App::tick`
+     spends 15 ms at a time on it, and `Ui::waiting` makes the event loop
+     poll every 20 ms while it's going.
+   - `App::normalize` counts two screens past the top line before clamping.
+     That covers scrolling and paging; `G` (top line `usize::MAX`) counts
+     everything.
+   - `goto_line`, `%`, `reveal` (search hits), the hex-to-text switch,
+     backward search (and wrapping round to the bottom) and filter/sort
+     count as far as they need. Progress shows after 0.5 s, and Esc stops
+     it (`preprocess::stopper`).
+   - The status bar shows "of ≥ N" and a percentage by bytes, and the `=`
+     page shows "at least N (still counting)".
+   - Follow mode on a file over `VERIFY_LIMIT` counts on from the last line
+     (`LineIndex::grew`) instead of rescanning.
+   - On the 1 GB VCF: first screen at 0.17 s with 341,559 lines counted, and
+     all 20 million counted 0.5 s later while idle.
+
 4. **Streaming search.** Search runs in line-aligned chunks on a background
    thread, with progress and Esc to cancel. Matches can't span lines, which
    the one-line prompt already implies; the help text should say so.

@@ -236,6 +236,25 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
     Ok((status, stdout))
 }
 
+/// Makes a `stop` check for work done a piece at a time on this thread:
+/// once the work has taken a while it shows the same progress as
+/// `with_progress`, and says to stop if Esc or Ctrl-C was pressed. `label`
+/// gives the progress text from the work's state.
+pub fn stopper<S>(name: String, mut label: impl FnMut(&S) -> String) -> impl FnMut(&S) -> bool {
+    let start = Instant::now();
+    let mut progress = Progress { frame: 0, shown: false };
+    let mut shown_at = start;
+    move |state| {
+        let now = Instant::now();
+        if now - start < SHOW_AFTER || now - shown_at < Duration::from_millis(50) {
+            return false;
+        }
+        shown_at = now;
+        progress.show(&label(state), &name, now - start);
+        wait_for_cancel(Duration::ZERO)
+    }
+}
+
 /// Runs `work` on a thread, showing the same progress as a slow
 /// preprocessor. Esc or Ctrl-C sets the flag `work` is given and returns
 /// an `Interrupted` error once `work` notices it and returns, or after a

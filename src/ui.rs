@@ -56,7 +56,10 @@ impl Ui {
     /// Whether something will change soon without input (a preview being
     /// read), so the caller checks back sooner than usual.
     pub fn waiting(&self) -> bool {
-        self.viewer.is_none() && self.browser.as_ref().is_some_and(Browser::waiting)
+        match &self.viewer {
+            Some(v) => v.waiting(),
+            None => self.browser.as_ref().is_some_and(Browser::waiting),
+        }
     }
 
     pub fn tick(&mut self) -> bool {

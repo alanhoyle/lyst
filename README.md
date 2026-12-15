@@ -198,12 +198,16 @@ lists every key.
   contents (with [`infer`](https://crates.io/crates/infer))
 - ANSI color escapes rendered as colors when present (like `less -R`), e.g.
   `git log --color | lyst`; `C` toggles, `--no-ansi` disables
-- Opens large files quickly: they're memory-mapped rather than read in, and
-  the line index is built with `memchr`. The index still takes 8 bytes per
-  line (about 800 MB for 100 million lines), and compressed files are
-  decompressed into memory, up to 1 GB.
-  [docs/plans/large-files.md](docs/plans/large-files.md) plans reading both in
-  pieces
+- Opens large files at once: they're memory-mapped rather than read in, and
+  shown as soon as their first 16 MB of lines are counted. The rest are
+  counted while you look, and the status bar says "Line 1 of ≥ 341559" until
+  that's done. Jumping further (`G`, a line number, `%`, a search hit, or a
+  filter or sort, which need every line) counts as far as it needs to,
+  showing progress after half a second; Esc stops it. The line index keeps
+  the start of every 1,024th line only, about 1 MB for 100 million lines.
+  Compressed files are still decompressed into memory, up to 1 GB;
+  [docs/plans/large-files.md](docs/plans/large-files.md) plans reading them
+  in pieces
 - Single-key LIST-style commands: `F` find, `A` again, `L` go to line, `w` wrap,
   `H` hex, `X` exit, `h` help; vi-style `j`/`k`/`g`/`G`/`/`/`n`/`N` also work
 - Literal or regex search (`R`), smart case, match highlighting, wraps around

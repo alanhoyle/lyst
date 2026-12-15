@@ -473,6 +473,11 @@ pub fn load_head(p: &Path, max: u64) -> io::Result<Document> {
     Ok(head)
 }
 
+/// The progress shown while lines are counted.
+fn counting(doc: &Document) -> String {
+    format!("Counting lines, {}%", doc.indexed_bytes() * 100 / doc.len().max(1))
+}
+
 /// Per-file scroll position.
 #[derive(Default)]
 struct View {
@@ -1066,6 +1071,10 @@ impl App {
     /// itself). Returns false, changing nothing, on an error or if a filter
     /// leaves no rows.
     fn set_ops(&mut self, ops: Vec<Op>) -> bool {
+        // Filtering and sorting look at every line.
+        if self.view.derived.is_none() && !ops.is_empty() && !self.count_lines(usize::MAX) {
+            return false;
+        }
         let (base, base_view) = match &self.view.derived {
             Some(d) => (&d.base, &d.base_view),
             None => (&self.doc, &self.view),
@@ -1261,7 +1270,7 @@ impl App {
             }
         }
         let lines = doc.line_count();
-        row("Lines", lines.to_string());
+        row("Lines", if doc.indexed() { lines.to_string() } else { format!("at least {lines} (still counting)") });
         let sample = &doc.bytes()[..doc.len().min(1 << 20)];
         let lf = memchr::memchr_iter(b'\n', sample).count();
         let crlf = memchr::memmem::find_iter(sample, b"\r\n").count();
@@ -1330,6 +1339,9 @@ impl App {
     /// Goes to line `n` (1-based) of the file. While filtered or sorted, the
     /// first shown line at or after it.
     pub fn goto_line(&mut self, n: usize) {
+        if self.view.derived.is_none() {
+            self.count_lines(n);
+        }
         let n = match &self.view.derived {
             Some(d) => d.map.partition_point(|&l| l < n.saturating_sub(1)) + 1,
             None => n,
@@ -1430,6 +1442,8 @@ impl App {
             self.view.hex_top = self.view.hex_top.min(max);
             return;
         }
+        // Lines to two screens past the top, so moving a page finds them.
+        self.count_lines(self.view.top_line.saturating_add(2 * self.text_rows() + 2));
         let last = self.doc.line_count() - 1;
         self.view.top_line = self.view.top_line.min(last);
         if !self.wrap() {
@@ -1442,6 +1456,39 @@ impl App {
         if (self.view.top_line, self.view.top_sub) > end {
             (self.view.top_line, self.view.top_sub) = end;
         }
+    }
+
+    /// Counts the document's lines until there are `n` (all of them for
+    /// `usize::MAX`). If that takes a while it shows progress, and Esc stops
+    /// it: false then.
+    fn count_lines(&mut self, n: usize) -> bool {
+        if self.doc.indexed() || self.doc.line_count() >= n {
+            return true;
+        }
+        let mut stop = crate::preprocess::stopper(self.doc.name.clone(), counting);
+        let counted = self.doc.index_lines(n, &mut stop);
+        if !counted {
+            self.flash("Stopped counting lines");
+        }
+        counted
+    }
+
+    /// Counts the document's lines as far as byte `off`, like `count_lines`.
+    fn count_to(&mut self, off: usize) -> bool {
+        if self.doc.indexed() || self.doc.indexed_bytes() > off {
+            return true;
+        }
+        let mut stop = crate::preprocess::stopper(self.doc.name.clone(), counting);
+        let counted = self.doc.index_to(off, &mut stop);
+        if !counted {
+            self.flash("Stopped counting lines");
+        }
+        counted
+    }
+
+    /// Whether lines are still being counted, a piece each `tick`.
+    pub fn waiting(&self) -> bool {
+        !self.doc.indexed()
     }
 
     fn invalidate_layout(&mut self) {
@@ -1719,8 +1766,13 @@ impl App {
 
     /// Called periodically; reloads the file in follow mode.
     pub fn tick(&mut self) -> bool {
+        // Count more lines while there's nothing else to do.
+        let counting = !self.doc.indexed();
+        if counting {
+            self.doc.index_for(std::time::Duration::from_millis(15));
+        }
         if !self.opts.follow {
-            return false;
+            return counting;
         }
         let reloaded = self.doc.reload();
         let back = reloaded.is_ok() && std::mem::take(&mut self.follow_missing);
@@ -1728,7 +1780,7 @@ impl App {
             self.flash(format!("{} is back", self.doc.name));
         }
         match reloaded {
-            Ok(Reload::Unchanged) => back,
+            Ok(Reload::Unchanged) => back || counting,
             Ok(how) => {
                 if how == Reload::Replaced {
                     // Lines and offsets from the old contents don't apply:
@@ -1768,17 +1820,16 @@ impl App {
     // ----------------------------------------------------------------- search
 
     fn find(&mut self, dir: Dir, again: bool) {
-        let Some(search) = &self.search else {
+        if self.search.is_none() {
             self.error("No previous search (press F to find)");
             return;
-        };
+        }
         // Only a new search sets the direction: N goes the other way
         // without changing which way n goes.
         if !again {
             self.last_dir = dir;
         }
         let (vis_start, vis_end) = self.visible_range();
-        let data = self.doc.bytes();
         let origin = match self.view.cur_match {
             Some((s, e)) if again && s >= vis_start && s < vis_end.max(vis_start + 1) => match dir {
                 Dir::Forward if e > s => e,
@@ -1790,19 +1841,21 @@ impl App {
                 Dir::Backward => vis_end,
             },
         };
-        let mut wrapped = false;
-        let found = match dir {
-            Dir::Forward => search.forward(data, origin).or_else(|| {
-                wrapped = true;
-                search.forward(data, 0)
-            }),
-            Dir::Backward => search.backward(&self.doc, origin).or_else(|| {
-                wrapped = true;
-                search.backward(&self.doc, data.len())
-            }),
-        };
+        // Going back goes by lines: count them as far as the start, and all
+        // of them to wrap round to the bottom.
+        if dir == Dir::Backward && !self.count_to(origin.saturating_sub(1)) {
+            return;
+        }
+        let mut found = self.search_from(dir, origin);
+        let wrapped = found.is_none();
+        if wrapped {
+            if dir == Dir::Backward && !self.count_lines(usize::MAX) {
+                return;
+            }
+            found = self.search_from(dir, if dir == Dir::Forward { 0 } else { self.doc.len() });
+        }
         let Some(m) = found else {
-            let p = search.pattern.clone();
+            let p = self.search.as_ref().map(|s| s.pattern.clone()).unwrap_or_default();
             self.error(format!("Not found: {p}"));
             return;
         };
@@ -1816,6 +1869,15 @@ impl App {
         self.reveal(m.0);
     }
 
+    /// The next match of the search from byte `origin`, going `dir`.
+    fn search_from(&self, dir: Dir, origin: usize) -> Option<Match> {
+        let search = self.search.as_ref()?;
+        match dir {
+            Dir::Forward => search.forward(self.doc.bytes(), origin),
+            Dir::Backward => search.backward(&self.doc, origin),
+        }
+    }
+
     /// Scrolls so that byte `off` is on screen.
     fn reveal(&mut self, off: usize) {
         let ctx = (self.text_rows() / 4).min(3);
@@ -1825,6 +1887,9 @@ impl App {
                 self.jump_to_offset(off, ctx);
             }
             self.normalize();
+            return;
+        }
+        if !self.count_to(off) {
             return;
         }
         let line = self.doc.line_of_offset(off);
@@ -1881,6 +1946,9 @@ impl App {
                     if self.view.hex {
                         self.view.hex_top = ((self.hex_rows() as f64) * p) as usize;
                     } else {
+                        if self.view.derived.is_none() && !self.count_lines(usize::MAX) {
+                            return;
+                        }
                         self.goto_line(((self.doc.line_count() as f64) * p) as usize + 1);
                     }
                 }
@@ -2185,6 +2253,7 @@ impl App {
     fn toggle_hex(&mut self) {
         if self.view.hex {
             self.view.hex = false;
+            self.count_to(self.view.hex_top * 16);
             self.view.top_line = self.doc.line_of_offset(self.view.hex_top * 16);
             self.view.top_sub = 0;
         } else {
@@ -2681,7 +2750,13 @@ impl App {
             format!("Offset 0x{:X} of 0x{:X}  {pct:>3}%  {} ", self.view.hex_top * 16, self.doc.len(), flags.join(" "))
         } else {
             let count = self.doc.line_count();
-            let pct = (self.view.bottom_line + 1) * 100 / count;
+            let (pct, count) = if self.doc.indexed() {
+                ((self.view.bottom_line + 1) * 100 / count, count.to_string())
+            } else {
+                // Still counting: how far through the bytes the screen is.
+                let end = self.doc.line_end(self.view.bottom_line.max(self.view.top_line));
+                (end * 100 / self.doc.len().max(1), format!("≥ {count}"))
+            };
             let col = match &self.view.table {
                 Some(t) => {
                     let name = t.column_name(&self.doc, t.cursor).map_or(String::new(), |n| format!(" ({n})"));
@@ -3119,6 +3194,61 @@ mod tests {
         assert_eq!(a.view.top_line, 2);
         a.goto_line(999);
         assert_eq!(a.view.top_line, 9);
+    }
+
+    #[test]
+    fn large_documents_show_before_their_lines_are_counted() {
+        let n = 3_000_000;
+        let text = numbered(n);
+        let big = || app(&text, opts());
+        let mut a = big();
+        assert!(!a.doc.indexed() && a.waiting());
+        let s = screen(&mut a);
+        assert!(s.iter().any(|r| r.contains("line 1 ")) || s.iter().any(|r| r.trim_end().ends_with("line 1")), "{s:?}");
+        assert!(s.iter().any(|r| r.contains("Line 1 of ≥ ")), "the count so far: {s:?}");
+
+        // A line past those counted: counted to.
+        a.goto_line(2_500_000);
+        assert_eq!(a.view.top_line, 2_499_999);
+        assert!(screen(&mut a).iter().any(|r| r.contains("line 2500000")));
+
+        // A search hit past them.
+        let mut a = big();
+        a.set_search("line 2999990\n");
+        let (start, _) = a.view.cur_match.unwrap();
+        assert_eq!(a.doc.line_of_offset(start), 2_999_989);
+        assert!(screen(&mut a).iter().any(|r| r.contains("line 2999990")));
+
+        // Searching back from the first match wraps round to the last,
+        // past the lines counted.
+        let mut a = big();
+        a.set_search("999999\n");
+        assert_eq!(a.doc.line_of_offset(a.view.cur_match.unwrap().0), 999_998);
+        assert!(!a.doc.indexed());
+        screen(&mut a);
+        a.find(Dir::Backward, true);
+        assert_eq!(a.doc.line_of_offset(a.view.cur_match.unwrap().0), 2_999_998);
+        assert!(screen(&mut a).iter().any(|r| r.contains("line 2999999")));
+
+        // G counts them all.
+        let mut a = big();
+        a.on_key(key('G'));
+        assert!(a.doc.indexed() && a.doc.line_count() == n);
+        let s = screen(&mut a);
+        assert!(s.iter().any(|r| r.contains("line 3000000")) && s.iter().any(|r| r.contains(&format!("of {n} "))), "{s:?}");
+
+        // So does a filter.
+        let mut a = big();
+        assert!(a.set_ops(vec![Op::filter("line 299999", false).unwrap()]));
+        assert!(a.view.derived.as_ref().is_some_and(|d| d.base.indexed() && d.map.len() == 11));
+
+        // Otherwise they're counted a piece at a time while idle.
+        let mut a = big();
+        while a.waiting() {
+            assert!(a.tick(), "each piece redraws the status");
+        }
+        assert_eq!(a.doc.line_count(), n);
+        assert!(!a.tick());
     }
 
     #[test]

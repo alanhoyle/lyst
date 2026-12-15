@@ -127,7 +127,7 @@ impl Document {
             index: LineIndex::new(),
             stamp: None,
         };
-        d.index_from(0);
+        d.index_start();
         d.stamp = std::fs::metadata(path).ok().map(|m| Stamp::new(&m, d.bytes()));
         Ok(d)
     }
@@ -145,7 +145,7 @@ impl Document {
             index: LineIndex::new(),
             stamp: None,
         };
-        d.index_from(0);
+        d.index_start();
         d
     }
 
@@ -154,7 +154,7 @@ impl Document {
     pub fn from_shared(name: impl Into<String>, bytes: std::sync::Arc<[u8]>) -> Self {
         let mut d = Document::from_bytes(name, Vec::new());
         d.data = Data::Shared(bytes);
-        d.index_from(0);
+        d.index_start();
         d
     }
 
@@ -163,7 +163,7 @@ impl Document {
         let mut d = Document::from_bytes(name, Vec::new());
         d.data = Data::Shared(t.text.clone());
         d.index = LineIndex::new();
-        d.index_from(0);
+        d.index_start();
         d.table = Some((t.format.unwrap_or_else(|| crate::table::Format::data(t.label)), t.about.clone()));
         d.note = t.note.clone();
         d
@@ -189,7 +189,7 @@ impl Document {
             Data::MappedRange(m, start as usize..end as usize)
         };
         let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None };
-        d.index_from(0);
+        d.index_start();
         Ok(d)
     }
 
@@ -201,25 +201,63 @@ impl Document {
         self.bytes().len()
     }
 
+    /// How many lines there are, as far as they've been counted: all of
+    /// them once `indexed` says so, and at least that many before.
     pub fn line_count(&self) -> usize {
         self.index.count
+    }
+
+    /// Whether every line has been counted. A large document is counted a
+    /// piece at a time (`index_for`, `index_lines`, `index_to`), so it can
+    /// be shown before that's done.
+    pub fn indexed(&self) -> bool {
+        self.index.done
+    }
+
+    /// How far through the bytes the lines have been counted.
+    pub fn indexed_bytes(&self) -> usize {
+        self.index.scanned
+    }
+
+    /// Counts lines for about `time`. True once all are counted.
+    pub fn index_for(&mut self, time: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + time;
+        while !self.index.done && std::time::Instant::now() < until {
+            self.index_piece();
+        }
+        self.index.done
+    }
+
+    /// Counts lines a piece at a time until there are `n`, or all are
+    /// counted, or `stop` says to. True if there are `n` or all are
+    /// counted.
+    pub fn index_lines(&mut self, n: usize, stop: &mut dyn FnMut(&Document) -> bool) -> bool {
+        while self.index.count < n && !self.index.done && !stop(self) {
+            self.index_piece();
+        }
+        self.index.count >= n || self.index.done
+    }
+
+    /// Counts lines a piece at a time until the one with byte `off` in it
+    /// is counted, or `stop` says to. True if it's counted.
+    pub fn index_to(&mut self, off: usize, stop: &mut dyn FnMut(&Document) -> bool) -> bool {
+        while self.index.scanned <= off && !self.index.done && !stop(self) {
+            self.index_piece();
+        }
+        self.index.scanned > off || self.index.done
     }
 
     /// Returns `(start_offset, content)` for line `i`, without the line terminator.
     pub fn line(&self, i: usize) -> (usize, &[u8]) {
         let data = self.bytes();
         let start = self.index.start(data, i);
-        let mut end = if i + 1 < self.index.count {
+        let nl = memchr::memchr(b'\n', &data[start..]).map(|p| start + p);
+        if let Some(nl) = nl.filter(|_| i + 1 < self.index.count) {
             // The next line starts after this one's newline: remember it, so
             // reading lines in order never scans back.
-            let nl = start + memchr::memchr(b'\n', &data[start..]).unwrap_or(data.len() - start);
             self.index.cursor.set((i + 1, nl + 1));
-            nl
-        } else if data.last() == Some(&b'\n') {
-            data.len() - 1
-        } else {
-            data.len()
-        };
+        }
+        let mut end = nl.unwrap_or(data.len());
         if end > start && data[end - 1] == b'\r' {
             end -= 1;
         }
@@ -232,10 +270,15 @@ impl Document {
 
     /// Offset one past the end of line `i`, including its terminator.
     pub fn line_end(&self, i: usize) -> usize {
-        if i + 1 < self.index.count { self.index.start(self.bytes(), i + 1) } else { self.len() }
+        if i + 1 < self.index.count {
+            return self.index.start(self.bytes(), i + 1);
+        }
+        let (data, start) = (self.bytes(), self.line_start(i));
+        memchr::memchr(b'\n', &data[start.min(data.len())..]).map_or(data.len(), |p| start + p + 1)
     }
 
-    /// Index of the line containing byte `off`.
+    /// Index of the line containing byte `off`. Past the lines counted so
+    /// far, the last one counted.
     pub fn line_of_offset(&self, off: usize) -> usize {
         self.index.line_of(self.bytes(), off)
     }
@@ -273,27 +316,45 @@ impl Document {
         let same_ends = stamp.appended_to(&meta, slice(&data));
         self.data = data;
         self.stamp = Some(Stamp::new(&meta, self.bytes()));
-        if same_ends && self.len() > VERIFY_LIMIT {
-            // Too big to re-index on every change: trust the samples, keep
-            // the line starts and rescan from the last one.
-            let last = self.index.last;
-            self.index_from(last);
-            return Ok(Reload::Appended);
+        if self.len() > VERIFY_LIMIT {
+            if same_ends {
+                // Too big to re-index on every change: trust the samples,
+                // keep the line starts and count on from the last one.
+                self.index.grew();
+                self.index_start();
+                return Ok(Reload::Appended);
+            }
+            self.index = LineIndex::new();
+            self.index_start();
+            return Ok(Reload::Replaced);
         }
         // Index afresh. It was an append only if every old line start is
         // still one (a line break changed in the middle means it wasn't):
         // the same first lines, starting at the same places.
         let old = std::mem::replace(&mut self.index, LineIndex::new());
-        let prefix = self.index.extend(slice(&self.data), 0, Some(old.count));
+        let prefix = self.index.extend(slice(&self.data), usize::MAX, Some(old.count));
         Ok(if same_ends && prefix == Some(old.hash) { Reload::Appended } else { Reload::Replaced })
     }
 
-    /// Indexes the lines after the one starting at `start`, the last
-    /// indexed.
-    fn index_from(&mut self, start: usize) {
-        self.index.extend(slice(&self.data), start, None);
+    /// Counts the lines in the first `FIRST` bytes: all of a small
+    /// document's, and enough of a large one's to show it.
+    fn index_start(&mut self) {
+        self.index.extend(slice(&self.data), FIRST, None);
+    }
+
+    /// Counts the lines in the next `PIECE` bytes.
+    fn index_piece(&mut self) {
+        self.index.extend(slice(&self.data), PIECE, None);
     }
 }
+
+/// Bytes whose lines are counted when a document is made: a document this
+/// size or smaller is counted whole, in a few milliseconds.
+const FIRST: usize = 16 << 20;
+
+/// Bytes whose lines are counted at a time after that: around a
+/// millisecond's work when the file is in memory.
+const PIECE: usize = 4 << 20;
 
 /// Lines indexed in this many: the start of every `STRIDE`th line is kept,
 /// and a line between two is found by scanning from the one before it.
@@ -316,21 +377,43 @@ struct LineIndex {
     hash: u64,
     /// A line and where it starts, found last.
     cursor: std::cell::Cell<(usize, usize)>,
+    /// How many bytes have been looked through for line breaks.
+    scanned: usize,
+    /// Whether they all have.
+    done: bool,
 }
 
 impl LineIndex {
     /// The index of an empty document: one line, starting at 0.
     fn new() -> Self {
-        LineIndex { marks: vec![0], count: 1, last: 0, hash: mix(0, 0), cursor: std::cell::Cell::new((0, 0)) }
+        LineIndex {
+            marks: vec![0],
+            count: 1,
+            last: 0,
+            hash: mix(0, 0),
+            cursor: std::cell::Cell::new((0, 0)),
+            scanned: 0,
+            done: false,
+        }
     }
 
-    /// Indexes the lines of `data` after the one starting at `from`, the
-    /// last indexed. Returns the hash as it was when `watch` lines were
-    /// indexed, if that many were.
-    fn extend(&mut self, data: &[u8], from: usize, watch: Option<usize>) -> Option<u64> {
+    /// The document grew at the end: look through the rest of it. A line
+    /// break at the old end started no line there, so the last line is
+    /// looked at again.
+    fn grew(&mut self) {
+        self.scanned = self.last;
+        self.done = false;
+    }
+
+    /// Counts the lines in the next `budget` bytes of `data` not yet looked
+    /// through. Returns the hash as it was when `watch` lines were counted,
+    /// if that many were.
+    fn extend(&mut self, data: &[u8], budget: usize, watch: Option<usize>) -> Option<u64> {
         let len = data.len();
+        let from = self.scanned.min(len);
+        let end = from.saturating_add(budget).min(len);
         let mut seen = (watch == Some(self.count)).then_some(self.hash);
-        for p in memchr::memchr_iter(b'\n', &data[from..]) {
+        for p in memchr::memchr_iter(b'\n', &data[from..end]) {
             let start = from + p + 1;
             if start >= len {
                 break;
@@ -345,6 +428,8 @@ impl LineIndex {
                 seen = Some(self.hash);
             }
         }
+        self.scanned = end;
+        self.done = end == len;
         seen
     }
 
@@ -514,6 +599,52 @@ mod tests {
                 check_against_full_index(&Document::from_bytes("t", many_lines(n, trailing)));
             }
         }
+    }
+
+    #[test]
+    fn large_documents_are_counted_a_piece_at_a_time() {
+        let text = many_lines(5_000_000, true);
+        assert!(text.len() > FIRST + 2 * PIECE);
+        let starts = all_starts(&text);
+        let mut d = Document::from_bytes("t", text.clone());
+        assert!(!d.indexed() && d.indexed_bytes() == FIRST);
+        let counted = d.line_count();
+        assert!(counted > 1000 && counted < starts.len());
+        // The last line counted ends at its own line break, not at the end
+        // of the bytes.
+        let last = counted - 1;
+        let end = memchr::memchr(b'\n', &text[starts[last]..]).unwrap() + starts[last];
+        assert_eq!(d.line_end(last), end + 1);
+        assert_eq!(d.line(last).1, text[starts[last]..end].strip_suffix(b"\r").unwrap_or(&text[starts[last]..end]));
+
+        // Counting on: to a line, to a byte, and stopped.
+        assert!(d.index_lines(counted + 5000, &mut |_| false));
+        assert!(d.line_count() >= counted + 5000 && !d.indexed());
+        assert!(!d.index_lines(usize::MAX, &mut |_| true), "stopped at once");
+        let off = text.len() - 100;
+        assert!(d.index_to(off, &mut |_| false));
+        assert_eq!(d.line_of_offset(off), starts.partition_point(|&s| s <= off) - 1);
+
+        // Bit by bit until done: then it's as if counted at once.
+        while !d.index_for(std::time::Duration::from_millis(2)) {}
+        assert_eq!(d.line_count(), starts.len());
+        for i in (0..starts.len()).step_by(997).chain([starts.len() - 1]) {
+            assert_eq!(d.line_start(i), starts[i], "line {i}");
+        }
+    }
+
+    #[test]
+    fn a_grown_index_looks_at_its_last_line_again() {
+        // A huge file that grew (past VERIFY_LIMIT) counts on from its last
+        // line: the line break that ended the old bytes starts a line now.
+        let mut idx = LineIndex::new();
+        idx.extend(b"a\n", usize::MAX, None);
+        assert_eq!((idx.count, idx.done), (1, true));
+        idx.grew();
+        let data = b"a\nb\nc";
+        idx.extend(data, usize::MAX, None);
+        assert_eq!((idx.count, idx.done), (3, true));
+        assert_eq!((idx.start(data, 1), idx.start(data, 2)), (2, 4));
     }
 
     #[test]

@@ -154,6 +154,19 @@ simplest first:
   80 MB of memory for 40 GB. This needs low-level inflate state that
   `flate2` doesn't expose, so it's the riskiest item; treat it as research.
 
+## Found along the way: preprocessors read the whole file
+
+With `LESSOPEN` set (lesspipe), a large plain-text file went through the
+preprocessor first. lyst read its whole output into memory to compare
+with the file, then showed the memory-mapped file if they matched. A 1 GB
+`.txt` peaked at 1.08 GB. Files lyst reads itself (`table::reads_directly`:
+`.vcf`, `.csv` and so on) already skipped this.
+
+**Done:** text files of 64 MB or more (`app::LARGE_TEXT`, judged by the
+first 8 KB) skip the preprocessor, in the viewer and in previews. Binary
+files still go through it however big, since lesspipe is what turns a PDF
+or Word document into text. The 1 GB `.txt` now peaks at 53 MB.
+
 ## Risks
 
 - **Phase 1 touches the core everywhere:** the `line()` call sites, and a

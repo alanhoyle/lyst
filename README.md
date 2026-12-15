@@ -145,7 +145,10 @@ lists every key.
   (`LYST_OPEN`/`LYST_CLOSE` take precedence; `--no-preprocess` disables).
   Supports `|cmd %s`, `||cmd %s`, the `|-` stdin variants, and the
   replacement-file form. Works with `lesspipe` to view PDFs, Word documents,
-  etc. The preprocessor's name appears in the status bar
+  etc. The preprocessor's name appears in the status bar. Text files of
+  64 MB or more are shown as they are, without it: it would pass them
+  through unchanged, but lyst would have to read all of its output to know
+  that
 - Compressed files (gzip, bgzip, bzip2, xz and zstd) are decompressed by lyst
   itself, recognized by their contents, from files, standard input, or inside
   archives. `calls.vcf.gz` opens in table view, `project.tar.xz` as an archive

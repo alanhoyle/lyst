@@ -401,7 +401,7 @@ fn data_document(name: &str, c: crate::archive::Contents) -> Option<Document> {
 
 /// Loads a file as it is, or as its input preprocessor presents it.
 fn load_file(p: &Path) -> io::Result<Document> {
-    if crate::table::reads_directly(&p.to_string_lossy()) {
+    if crate::table::reads_directly(&p.to_string_lossy()) || large_text(p) {
         return Document::open(p);
     }
     match crate::preprocess::file(p)? {
@@ -423,6 +423,20 @@ fn load_file(p: &Path) -> io::Result<Document> {
     }
 }
 
+/// Files at least this big that look like text skip the input
+/// preprocessor.
+const LARGE_TEXT: u64 = 64 << 20;
+
+/// Whether `p` is a large text file, shown as it is rather than through
+/// the input preprocessor. A preprocessor such as lesspipe passes text
+/// through unchanged, but its output has to be read whole and compared with
+/// the file to know that: as much memory as the file, and as long as it
+/// takes to read. Binary files (PDFs, Word documents) still go through it,
+/// however big, since it's what turns them into text.
+fn large_text(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() >= LARGE_TEXT) && crate::external::looks_binary(p).is_ok_and(|b| !b)
+}
+
 /// The regular file at `p` for a preview: as `Source::load` shows it, within
 /// the limits of the background job it's loaded in, but only the first
 /// `max` bytes of a file shown as it is (memory-mapped, so a huge file isn't
@@ -439,7 +453,7 @@ pub fn load_head(p: &Path, max: u64) -> io::Result<Document> {
     let mut head = Document::open_range(name.clone(), p, 0, len.min(max))?;
     let cut = |n: u64| format!("Showing the first {} of {}", crate::compress::size(n), crate::compress::size(len));
     head.note = note.or_else(|| (len > max).then(|| cut(max)));
-    if crate::table::reads_directly(&name) {
+    if crate::table::reads_directly(&name) || large_text(p) {
         return Ok(head);
     }
     if let Some((bytes, filter)) = crate::preprocess::file(p)? {

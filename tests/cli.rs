@@ -124,6 +124,21 @@ fn preprocessor_output_replaces_file_contents() {
     c.env("LYST_OPEN", "|tr a-z A-Z < %s").arg("--no-preprocess").arg(&f);
     assert_eq!(run(c, b"").stdout, b"shout\n");
 
+    // A text file of 64 MB or more is shown as it is.
+    let big = d.join("big.txt");
+    let text = "shout\n".repeat((64 << 20) / 6 + 1);
+    std::fs::write(&big, &text).unwrap();
+    let mut c = lyst();
+    c.env("LYST_OPEN", "|echo pre").arg(&big);
+    assert!(run(c, b"").stdout == text.as_bytes(), "the big text file itself");
+    // A binary file that big still goes through the preprocessor.
+    let bin = d.join("big.bin");
+    std::fs::File::create(&bin).unwrap().set_len(64 << 20).unwrap();
+    let mut c = lyst();
+    c.env("LYST_OPEN", "|echo pre").arg(&bin);
+    assert_eq!(run(c, b"").stdout, b"pre\n");
+    let _ = (std::fs::remove_file(&big), std::fs::remove_file(&bin));
+
     // Table files lyst lays out itself are read directly.
     let csv = d.join("t.csv");
     std::fs::write(&csv, "a,b\n").unwrap();

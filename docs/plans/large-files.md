@@ -1,8 +1,11 @@
 # Plan: lazy random access for huge and compressed files
 
-Status: **in progress** (planned November 2026; phase 1 started December
-2026 on the `large-files` branch: steps 1–4 done and step 5 dropped,
-so phase 1 is complete).
+Status: **phases 1–3 done** (planned November 2026, built December 2026
+on the `large-files` branch). Phase 1: steps 1–4 done, step 5 dropped.
+Phase 2: bgzip read a block at a time, without `.gzi` support or parallel
+decompression. Phase 3: filtering streams; sorting is capped, since
+sorting big files isn't expected. Phase 4 (plain gzip) is optional and not
+started.
 
 ## Problem
 

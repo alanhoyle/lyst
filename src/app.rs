@@ -54,8 +54,8 @@ DISPLAY
   T                         follow mode: keep reading as the file grows
   D                         table view for delimited text; on by default for
                             CSV, TSV, VCF, SAM, BED and its kin, GTF/GFF,
-                            PAF, PSL, .fai, MAF, .mtx and more (see the
-                            README). In it, Left/Right select a column,
+                            PAF, PSL, .fai, MAF, .mtx and more (see
+                            docs/reference.md). Left/Right select a column,
                             scrolling as needed, the status bar names it,
                             and S toggles colors
   < / >                     (table view) sort rows by the selected column

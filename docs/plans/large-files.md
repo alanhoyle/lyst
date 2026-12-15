@@ -1,7 +1,8 @@
 # Plan: lazy random access for huge and compressed files
 
 Status: **in progress** (planned November 2026; phase 1 started December
-2026 on the `large-files` branch, with steps 2, 3 and 4 done).
+2026 on the `large-files` branch, with steps 2, 3 and 4 done and step 5
+dropped).
 
 ## Problem
 
@@ -118,6 +119,17 @@ it makes huge uncompressed files fast and light.
      309 → 90 ms.
 5. **Highlighting limit.** Turn syntax highlighting off above roughly
    50 MB, with a status note. Table view doesn't use it.
+   **Dropped** (December 2026). The premise was out of date: on a jump, the
+   highlighter resumes from a checkpoint at most 16 chunks (4,096 lines)
+   back, or starts fresh, so its cost follows the screen, not the file.
+   On a 200 MB, 5-million-line Rust file:
+   - first screen 26 ms
+   - a screen at the end 6.5 ms
+   - about 53 µs a line scrolling
+   Turning it off would only lose colors. What did grow with the file was
+   memory: one checkpoint per 256 lines viewed. Now at most 4,096 are kept
+   (`highlight::MAX_CHECKPOINTS`, about a million lines), dropping the ones
+   furthest from the screen.
 
 Tests: the existing suite passes unchanged, plus `Document` tests for:
 

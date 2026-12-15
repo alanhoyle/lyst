@@ -18,6 +18,10 @@ const MAX_CATCHUP: usize = 16;
 /// Lines longer than this (e.g. minified files) are shown unhighlighted.
 const MAX_LINE: usize = 16 * 1024;
 const MAX_CACHED_CHUNKS: usize = 256;
+/// Most parser checkpoints kept: about a million lines' worth. Past that the
+/// ones furthest from where you are go, so reading a huge file from end to
+/// end doesn't keep a checkpoint for every 256 lines of it.
+const MAX_CHECKPOINTS: usize = 4096;
 
 /// Where user additions live: `$LYST_CONFIG_DIR`, else `$XDG_CONFIG_HOME/lyst`,
 /// else `~/.config/lyst`. Syntaxes go in `syntaxes/`, themes in `themes/`.
@@ -472,6 +476,11 @@ impl DocHighlighter {
         if self.chunks.len() >= MAX_CACHED_CHUNKS {
             self.chunks.clear();
         }
+        if self.checkpoints.len() >= MAX_CHECKPOINTS {
+            // Keep the start of the file and the half nearest this chunk.
+            let near = MAX_CHECKPOINTS / 4;
+            self.checkpoints.retain(|&c, _| c == 0 || c.abs_diff(chunk) <= near);
+        }
         let start = (chunk.saturating_sub(MAX_CATCHUP)..=chunk).rev().find(|c| self.checkpoints.contains_key(c));
         let (mut c, (mut ps, mut hs)) = match start {
             Some(c) => (c, self.checkpoints[&c].clone()),
@@ -591,6 +600,26 @@ mod tests {
         assert_eq!(DocHighlighter::detect(&d, &cfg()).unwrap().name(), "Python");
         let d = Document::from_bytes("notes", b"hello\n".to_vec());
         assert!(DocHighlighter::detect(&d, &cfg()).is_none());
+    }
+
+    #[test]
+    fn checkpoints_far_away_are_dropped_past_the_cap() {
+        let src = "/* start\nstill comment */ let x = 1;\n".repeat(3 * STRIDE);
+        let d = Document::from_bytes("a.rs", src.into_bytes());
+        let mut h = DocHighlighter::detect(&d, &cfg()).unwrap();
+        // As if a huge file had been read from end to end.
+        for c in 1..MAX_CHECKPOINTS {
+            h.checkpoints.insert(c + 1000, h.fresh());
+        }
+        assert_eq!(h.checkpoints.len(), MAX_CHECKPOINTS);
+        let before = h.spans(&d, 2 * STRIDE + 1);
+        assert!(h.checkpoints.len() < MAX_CHECKPOINTS / 2 + 10, "{} kept", h.checkpoints.len());
+        assert!(h.checkpoints.contains_key(&0) && h.checkpoints.contains_key(&1001));
+        assert!(!h.checkpoints.contains_key(&(MAX_CHECKPOINTS + 999)));
+        // Highlighting is unchanged: the near checkpoints are the real ones.
+        let mut fresh = DocHighlighter::detect(&d, &cfg()).unwrap();
+        let key = |v: Vec<Span>| v.iter().map(|s| (s.start, s.end, s.fg, s.bg, s.bold)).collect::<Vec<_>>();
+        assert_eq!(key(before), key(fresh.spans(&d, 2 * STRIDE + 1)));
     }
 
     #[test]

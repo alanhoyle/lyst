@@ -20,9 +20,10 @@ Set PlaybackSpeed 1.0
 # Use the freshly built binary, no LESSOPEN preprocessor, and pictures
 # drawn with half blocks in 24-bit color (VHS's terminal has no image
 # protocol), so the recording looks the same on every machine. The samples are copied to a
-# neutral directory so the status bar doesn't show the recorder's own paths.
+# neutral directory so the status bar doesn't show the recorder's own paths, and
+# settings are read from (and saved to) an empty folder there, not your own.
 Hide
-Type "export PATH=$PWD/target/release:$PATH LYST_OPEN= LYST_GRAPHICS=off COLORTERM=truecolor PS1='$ '; rm -rf /tmp/lyst-demo; mkdir /tmp/lyst-demo; cp -R samples /tmp/lyst-demo/; cd /tmp/lyst-demo; gzip samples/variants.vcf; clear"
+Type "export PATH=$PWD/target/release:$PATH LYST_CONFIG_DIR=/tmp/lyst-demo/config LYST_OPEN= LYST_GRAPHICS=off COLORTERM=truecolor PS1='$ '; rm -rf /tmp/lyst-demo; mkdir /tmp/lyst-demo; cp -R samples /tmp/lyst-demo/; cd /tmp/lyst-demo; gzip samples/variants.vcf; clear"
 Enter
 Show
 
@@ -181,6 +182,15 @@ Sleep 2.5s
 Type "x"
 Sleep 1.5s
 
+Type "q"
+Sleep 1s
+
+# Sorted by size (F2 cycles the sorts; VHS can't send it, so the option
+# starts it), the list beside the preview shows sizes too.
+Type "lyst --preview --sort size samples"
+Sleep 400ms
+Enter
+Sleep 3.5s
 Type "q"
 Sleep 1s
 

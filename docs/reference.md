@@ -193,7 +193,8 @@ it. Searching works through the file in pieces the same way.
   it). Enter views the file from where the preview was scrolled to.
 - **Beside the preview**, as in Finder's column view, the list is just names,
   one per line, as wide as they need (at least 20 columns, at most half the
-  room), and the preview gets the rest; the bottom line shows the selected
+  room), and the preview gets the rest. Sorted by size or date (`F2`), the list
+  also shows that column, and the preview gives up the room for it; the bottom line shows the selected
   entry's size, date, permissions and owner. Left goes up and Right opens, and
   `F4`'s names in columns show again with the preview off. A folder is
   previewed as the list shows it, in the same order and colors, and its size

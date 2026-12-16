@@ -310,7 +310,8 @@ DISPLAY
   F5 or Ctrl-R              reread the directory
   P or F6                   show the selected file in a pane beside the
                             list (in windows at least 90 columns wide);
-                            as in Finder, the list is then just names
+                            as in Finder, the list is then just names,
+                            with sizes or dates when sorted by them
                             (the bottom line has the selection's details),
                             a folder's size is counted for its title,
                             and Left and Right go up and open;
@@ -630,8 +631,11 @@ impl Browser {
         let left = self.parent_width().map_or(0, |w| w + 1);
         let rest = self.width - left;
         // Beside the preview, as in Finder's columns, the list is just names,
-        // as wide as they need up to half; the preview has the rest.
-        let list = (self.name_width() + 2).clamp(LIST_MIN_WIDTH, rest / 2);
+        // and what it's sorted by if that's a size or date, as wide as they
+        // need up to half; the preview has the rest.
+        let sorted_by = self.sorted_detail_width();
+        let least = LIST_MIN_WIDTH + sorted_by;
+        let list = (self.name_width() + 2 + sorted_by).clamp(least, (rest / 2).max(least));
         // One column between them for the divider.
         Some((left + list + 1, rest - list - 1))
     }
@@ -658,19 +662,31 @@ impl Browser {
     /// NAME_ROOM; past that, permissions go first, then the date, then the
     /// size.
     fn details(&self, width: usize) -> (bool, bool, bool) {
-        if self.pane_area().is_some() {
-            // Beside the preview, just names; the bottom line has the rest.
-            return (false, false, false);
-        }
         let room = self.name_width().min(NAME_ROOM) + 2;
         let fits = |w: usize| width >= room + w;
+        if self.pane_area().is_some() {
+            // Beside the preview, just names, and the size or date if that's
+            // what the list is sorted by; the bottom line has the rest.
+            let w = self.sorted_detail_width();
+            return (self.sort == Sort::Size && fits(w), self.sort == Sort::Date && fits(w), false);
+        }
         (fits(SIZE_W), fits(SIZE_W + DATE_W), cfg!(unix) && fits(SIZE_W + DATE_W + PERMS_W))
     }
 
+    /// The width of the size or date column that the list beside the
+    /// preview adds when it's sorted by that; none for names.
+    fn sorted_detail_width(&self) -> usize {
+        match self.sort {
+            Sort::Size => SIZE_W,
+            Sort::Date => DATE_W,
+            Sort::Name | Sort::Ext => 0,
+        }
+    }
+
     /// Whether the list leaves out sizes or dates, which the bottom line
-    /// then shows for the selection.
+    /// then shows for the selection (always beside the preview).
     fn hides_details(&self) -> bool {
-        self.grid_shown() || !self.details(self.list_width()).1
+        self.grid_shown() || self.pane_area().is_some() || !self.details(self.list_width()).1
     }
 
     /// Whether names show in columns (F4): when it's on and the preview
@@ -2720,6 +2736,36 @@ mod tests {
         assert_eq!(title(&mut b), " Zeta  3 entries  151 bytes");
         b.refresh();
         assert!(b.sizes_kept.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sorted_by_size_or_date_the_list_beside_the_preview_shows_it() {
+        let dir = columns_fixture("sorted-column");
+        let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true).sorted(Sort::Size)).unwrap();
+        b.set_options(crate::app::test_options());
+        // At 100 columns: the parent's 16, then the list, 20 plus the size.
+        let f = frame(&mut b, 100, 12);
+        let s = f.screen();
+        assert_eq!(s.contents_between(1, 43, 1, 44), "│");
+        let row = |r: u16| s.contents_between(r, 17, r, 43).trim_end().to_string();
+        assert_eq!(row(2), " sub/");
+        assert_eq!(row(3), format!(" two.txt{}50", " ".repeat(15)));
+        assert_eq!(row(4), format!(" one.txt{}1", " ".repeat(16)));
+        // By date, the date; by name or extension, just names.
+        b.sort = Sort::Date;
+        let f = frame(&mut b, 100, 12);
+        assert_eq!(f.screen().contents_between(1, 51, 1, 52), "│");
+        let now = short_time(SystemTime::now(), SystemTime::now());
+        let day = &now[..6];
+        assert!(f.screen().contents_between(3, 17, 3, 51).contains(day), "{}", f.screen().contents_between(3, 17, 3, 51));
+        for sort in [Sort::Name, Sort::Ext] {
+            b.sort = sort;
+            assert_eq!(frame(&mut b, 100, 12).screen().contents_between(1, 37, 1, 38), "│");
+        }
+        // The bottom line keeps the selection's details.
+        b.sort = Sort::Date;
+        assert!(b.hides_details());
         let _ = fs::remove_dir_all(&dir);
     }
 

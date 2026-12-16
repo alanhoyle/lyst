@@ -191,12 +191,25 @@ it. Searching works through the file in pieces the same way.
   the background once the selection stops moving; the last few are kept, and F5
   rereads them. A preprocessor gets 5 seconds (`--no-preview-preprocess` skips
   it). Enter views the file from where the preview was scrolled to.
-- **Three columns:** in windows at least 125 columns wide, the preview pane
-  brings a column for the parent folder too, left of the list, like Finder's
-  column view: the parent folder, this folder, and the selected entry. A folder
-  is previewed as the list shows it, in the same order and colors. Clicking a
-  folder in the parent's column opens it; clicking a file goes up and selects
-  it. While finding, the parent's column is left out.
+- **Beside the preview**, as in Finder's column view, the list is just names,
+  one per line, as wide as they need (at least 20 columns, at most half the
+  room), and the preview gets the rest; the bottom line shows the selected
+  entry's size, date, permissions and owner. Left goes up and Right opens, and
+  `F4`'s names in columns show again with the preview off. A folder is
+  previewed as the list shows it, in the same order and colors, and its size
+  (the lengths of all the files under it) is counted in the background for the
+  title, with `…` until it's done. Moving on stops the count; sizes counted are
+  shown again at once, until F5.
+- **Three columns:** in windows at least 100 columns wide, the preview pane
+  brings a column for the parent folder too, left of the list: the parent
+  folder, this folder, and the selected entry. Clicking a folder in the
+  parent's column opens it; clicking a file goes up and selects it. While
+  finding, the parent's column is left out.
+- **Details in narrow lists:** without the preview, names keep room for the
+  longest of them, up to 24 columns; past that, the list leaves out
+  permissions, then dates, then sizes. When it leaves out dates, the bottom line shows the selected entry's
+  size, date, permissions and owner. Dates are as `ls -l` shows them: the time
+  for files changed in the last six months, else the year.
 - **The shell** (`#`) is `$SHELL`, or `cmd` on Windows, started in the current
   directory with `LYST_SHELL=1` set. Exiting it returns to the browser, which
   rereads the directory.

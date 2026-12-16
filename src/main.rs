@@ -121,7 +121,7 @@ struct Cli {
     no_mouse: bool,
     #[arg(long, hide = true, overrides_with = "no_mouse")]
     mouse: bool,
-    /// Show the file browser in multiple columns (toggle with F4)
+    /// Show only names in the file browser, in as many columns as fit (toggle with F4)
     #[arg(long, overrides_with = "no_wide")]
     wide: bool,
     #[arg(long, hide = true, overrides_with = "wide")]

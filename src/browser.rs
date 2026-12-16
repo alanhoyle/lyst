@@ -20,12 +20,23 @@ const PREVIEW_MIN_WIDTH: usize = 90;
 /// How many previews are kept to show again.
 const PREVIEWS_KEPT: usize = 8;
 
-/// The narrowest the file list gets beside the preview pane.
-const LIST_MIN_WIDTH: usize = 40;
 
 /// The narrowest window the parent folder's column is shown in, left of
 /// the list, when the preview pane is on.
-const COLUMNS_MIN_WIDTH: usize = 125;
+const COLUMNS_MIN_WIDTH: usize = 100;
+
+/// The narrowest the list gets beside the preview pane.
+const LIST_MIN_WIDTH: usize = 20;
+
+/// The list's details after the name, as wide as they take: a size (at
+/// most 5 wide; see human_size), a date (see short_time) and permissions.
+const SIZE_W: usize = 6; // " 12.3M"
+const DATE_W: usize = 14; // "  Nov 27 09:00"
+const PERMS_W: usize = 11; // "  rwxr-xr-x"
+
+/// The room names keep, if they're that long, before the list's details
+/// are dropped to make it.
+const NAME_ROOM: usize = 24;
 
 /// Browser settings that persist when the browser is reopened.
 #[derive(Clone, Copy)]
@@ -34,7 +45,8 @@ pub struct Prefs {
     /// Sort in the opposite order (directories still come first).
     reverse: bool,
     show_hidden: bool,
-    /// Multi-column view instead of one line per file.
+    /// Names only, in as many columns as fit, instead of the list with
+    /// sizes and dates.
     pub wide: bool,
     /// Color names by file type as ls does.
     colors: bool,
@@ -291,11 +303,18 @@ DISPLAY
   F2                        sort by name, extension, size or date
   R                         reverse the sort (directories stay first)
   F3                        show or hide dotfiles
-  F4                        one line per file, or columns
+  F4                        names only, in as many columns as fit, or
+                            the list with sizes and dates; across
+                            columns, Left and Right move between them
+                            (beside the preview, it's always a list)
   F5 or Ctrl-R              reread the directory
   P or F6                   show the selected file in a pane beside the
                             list (in windows at least 90 columns wide);
-                            from 125 columns, the parent folder shows on
+                            as in Finder, the list is then just names
+                            (the bottom line has the selection's details),
+                            a folder's size is counted for its title,
+                            and Left and Right go up and open;
+                            from 100 columns, the parent folder shows on
                             the left too, like Finder's column view
   Shift + arrows, PgUp,     scroll the preview (the mouse wheel over it
     PgDn, Home or End       does too)
@@ -368,6 +387,11 @@ pub struct Browser {
     goto: Option<DirPrompt>,
     /// Disk usage being counted (or counted) for the selected entry.
     usage: Option<Usage>,
+    /// The selected folder's size, counted for the preview pane's title.
+    pane_usage: Option<Usage>,
+    /// Folders' sizes counted to the end, most recent first, to show again
+    /// at once; F5 forgets them.
+    sizes_kept: std::collections::VecDeque<(PathBuf, crate::usage::Totals)>,
     /// Recently visited directories, most recent first.
     history: Vec<PathBuf>,
     /// Tagged files, in the order they were tagged.
@@ -414,6 +438,8 @@ impl Browser {
             opts: None,
             jump: None,
             usage: None,
+            pane_usage: None,
+            sizes_kept: std::collections::VecDeque::new(),
             goto: None,
             want_edit: None,
             want_shell: None,
@@ -471,6 +497,8 @@ impl Browser {
     pub fn refresh(&mut self) {
         self.forget_previews();
         self.parent_list = None;
+        self.pane_usage = None;
+        self.sizes_kept.clear();
         if self.find.is_some() {
             return self.update_find(true);
         }
@@ -601,7 +629,9 @@ impl Browser {
         }
         let left = self.parent_width().map_or(0, |w| w + 1);
         let rest = self.width - left;
-        let list = (rest / 2).max(LIST_MIN_WIDTH);
+        // Beside the preview, as in Finder's columns, the list is just names,
+        // as wide as they need up to half; the preview has the rest.
+        let list = (self.name_width() + 2).clamp(LIST_MIN_WIDTH, rest / 2);
         // One column between them for the divider.
         Some((left + list + 1, rest - list - 1))
     }
@@ -615,6 +645,39 @@ impl Browser {
 
     fn list_width(&self) -> usize {
         self.list_area().1
+    }
+
+    /// The widest name in the listing, as labeled.
+    fn name_width(&self) -> usize {
+        let label = |e: &Entry| e.name.width() + usize::from(e.is_link || (e.is_dir && e.name != ".."));
+        self.entries.iter().map(label).max().unwrap_or(0)
+    }
+
+    /// Which details the list shows after names, `width` wide: size, date
+    /// and permissions. Names keep room for the longest of them, up to
+    /// NAME_ROOM; past that, permissions go first, then the date, then the
+    /// size.
+    fn details(&self, width: usize) -> (bool, bool, bool) {
+        if self.pane_area().is_some() {
+            // Beside the preview, just names; the bottom line has the rest.
+            return (false, false, false);
+        }
+        let room = self.name_width().min(NAME_ROOM) + 2;
+        let fits = |w: usize| width >= room + w;
+        (fits(SIZE_W), fits(SIZE_W + DATE_W), cfg!(unix) && fits(SIZE_W + DATE_W + PERMS_W))
+    }
+
+    /// Whether the list leaves out sizes or dates, which the bottom line
+    /// then shows for the selection.
+    fn hides_details(&self) -> bool {
+        self.grid_shown() || !self.details(self.list_width()).1
+    }
+
+    /// Whether names show in columns (F4): when it's on and the preview
+    /// isn't shown. Beside the preview, as in Finder's columns, it's a list,
+    /// and Left and Right go up and open.
+    fn grid_shown(&self) -> bool {
+        self.wide && self.pane_area().is_none()
     }
 
     /// Scrolls the preview shown with `scroll`; false if none is shown or
@@ -639,7 +702,7 @@ impl Browser {
 
     /// Column width and column count for the wide view.
     fn grid(&self) -> (usize, usize) {
-        if !self.wide {
+        if !self.grid_shown() {
             return (self.width, 1);
         }
         let longest = self.entries.iter().map(|e| e.label().width()).max().unwrap_or(1);
@@ -899,11 +962,19 @@ impl Browser {
             KeyCode::PageDown => self.sel = (self.sel + page * cols).min(last),
             KeyCode::Home => self.sel = 0,
             KeyCode::End => self.sel = last,
-            KeyCode::Left if self.wide => self.sel = self.sel.saturating_sub(1),
-            KeyCode::Right if self.wide => self.sel = (self.sel + 1).min(last),
+            // Across columns, Left and Right move between them; in one
+            // column (a narrow window), they go up and open, as in the list.
+            KeyCode::Left if cols > 1 => self.sel = self.sel.saturating_sub(1),
+            KeyCode::Right if cols > 1 => self.sel = (self.sel + 1).min(last),
             KeyCode::Enter | KeyCode::Right => return self.activate(),
             KeyCode::Left | KeyCode::Backspace if self.find.is_none() => self.parent(),
-            KeyCode::F(4) => self.wide = !self.wide,
+            KeyCode::F(4) => {
+                self.wide = !self.wide;
+                if self.pane_area().is_some() {
+                    let now = if self.wide { "Names in columns" } else { "The list with sizes and dates" };
+                    self.flash(format!("{now} once the preview is off; beside it, a list"));
+                }
+            }
             KeyCode::F(2) => self.cycle_sort(),
             KeyCode::Char('r' | 'R') if !ctrl => self.reverse_sort(),
             KeyCode::F(3) => {
@@ -1047,12 +1118,33 @@ impl Browser {
             self.update_find(true);
             return true;
         }
-        let Some(u) = &mut self.usage else { return false };
-        if u.reported {
-            return false;
+        // Redraw while a count goes on, and once more when it's done.
+        let mut changed = false;
+        for u in [&mut self.usage, &mut self.pane_usage].into_iter().flatten() {
+            if !u.reported {
+                u.reported = u.totals().done;
+                changed = true;
+            }
         }
-        u.reported = u.totals().done;
-        true
+        changed
+    }
+
+    /// The size of the folder at `path`, for the preview's title: counted
+    /// before, or counting now (started if it isn't).
+    fn folder_size(&mut self, path: &Path) -> crate::usage::Totals {
+        if let Some((_, t)) = self.sizes_kept.iter().find(|(p, _)| p == path) {
+            return *t;
+        }
+        let u = match &self.pane_usage {
+            Some(u) if u.path == path => u,
+            _ => self.pane_usage.insert(Usage::start(path)),
+        };
+        let t = u.totals();
+        if t.done {
+            self.sizes_kept.push_front((path.to_path_buf(), t));
+            self.sizes_kept.truncate(PREVIEWS_KEPT * 4);
+        }
+        t
     }
 
     /// The bottom-bar text for the disk usage count.
@@ -1126,7 +1218,7 @@ impl Browser {
                     return None;
                 }
                 // The list's first column is a margin; each grid cell is `colw` wide.
-                let col = if self.wide { ((m.column as usize - list_x).saturating_sub(1) / colw).min(cols - 1) } else { 0 };
+                let col = if self.grid_shown() { ((m.column as usize - list_x).saturating_sub(1) / colw).min(cols - 1) } else { 0 };
                 let i = (self.top + row - 1) * cols + col;
                 if i >= self.entries.len() {
                     return None;
@@ -1239,7 +1331,7 @@ impl Browser {
         if let Some(scroll) = self.help {
             let lines: Vec<&str> = HELP.lines().collect();
             crate::app::draw_page(out, &self.theme, self.width, &lines, scroll, self.rows())?;
-        } else if self.wide {
+        } else if self.grid_shown() {
             self.draw_grid(out, colw, cols)?;
         } else {
             self.draw_list(out)?;
@@ -1252,6 +1344,7 @@ impl Browser {
             self.draw_pane(out, x, w)?;
         } else {
             self.pane = None;
+            self.pane_usage = None;
             self.loader.cancel();
         }
         if let Some(g) = &self.goto {
@@ -1325,6 +1418,12 @@ impl Browser {
             return Ok(());
         };
         let path = e.path.clone();
+        // A folder's size is counted once its preview is shown; moving on
+        // stops the count.
+        let counts = e.is_dir && e.name != "..";
+        if self.pane_usage.as_ref().is_some_and(|u| u.path != path) {
+            self.pane_usage = None;
+        }
         let area = Self::content_area(x, w, rows);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let mut title = Painter::new_at(x, w);
@@ -1360,9 +1459,14 @@ impl Browser {
             }
             return Ok(());
         }
+        let size = counts.then(|| self.folder_size(&path));
         let Some(pane) = &mut self.pane else { return Ok(()) };
         if !pane.about.is_empty() {
             title.text(self.theme.gutter, &format!("  {}", pane.about));
+        }
+        if let Some(t) = size {
+            let more = if t.done { "" } else { " …" };
+            title.text(self.theme.gutter, &format!("  {}{more}", crate::compress::size(t.bytes)));
         }
         if let Some(n) = &pane.note {
             title.text(self.theme.hint, &format!("  · {n}"));
@@ -1486,12 +1590,10 @@ impl Browser {
     fn draw_list(&self, out: &mut impl Write) -> io::Result<()> {
         let rows = self.rows();
         let (x, width) = self.list_area();
-        // Permissions only on Unix, and only when names keep a fair width.
-        let perms = cfg!(unix) && width >= 64;
-        // A size is at most 5 wide (see human_size); folders have none, as
-        // their names end in a slash.
-        let meta_w = if perms { 35 } else { 24 }; // " 12.3M  2026-11-25 21:16  rwxr-xr-x"
-        let name_w = width.saturating_sub(meta_w + 2).max(8);
+        let (sizes, dates, perms) = self.details(width);
+        let meta_w = [(sizes, SIZE_W), (dates, DATE_W), (perms, PERMS_W)].iter().filter(|d| d.0).map(|d| d.1).sum::<usize>();
+        let name_w = width.saturating_sub(meta_w + 2).max(4);
+        let now = SystemTime::now();
         for y in 0..rows {
             let mut p = Painter::new_at(x, width);
             let i = self.top + y;
@@ -1506,14 +1608,20 @@ impl Browser {
                 }
                 p.text(style, &name);
                 p.text(style, &" ".repeat(name_w.saturating_sub(name.width())));
+                // Folders have no size: their names end in a slash.
                 let size = match e.size {
                     _ if e.is_dir => String::new(),
                     Some(n) => human_size(n),
                     None => "?".to_string(),
                 };
-                let date = e.modified.map(format_time).unwrap_or_default();
                 let meta_style = if i == self.sel { self.theme.select } else { self.theme.gutter };
-                p.text(meta_style, &format!(" {size:>5}  {date:<16}"));
+                if sizes {
+                    p.text(meta_style, &format!(" {size:>5}"));
+                }
+                if dates {
+                    let date = e.modified.map(|t| short_time(t, now)).unwrap_or_default();
+                    p.text(meta_style, &format!("  {date:<12}"));
+                }
                 if perms {
                     let mode = e.mode.map(crate::usage::perms).unwrap_or_default();
                     p.text(meta_style, &format!("  {mode:<9}"));
@@ -1592,9 +1700,9 @@ impl Browser {
                 p.text(self.theme.hint, "   / Next  Enter View  Esc Cancel");
             }
             None if let Some(u) = &self.usage => p.text(self.theme.text, &self.usage_line(u)),
-            None if self.wide => {
-                // Columns hide sizes, dates, permissions and owners, so show them
-                // for the selection.
+            None if self.hides_details() => {
+                // Columns, or a narrow list, hide sizes, dates, permissions and
+                // owners, so show them for the selection.
                 let mut info = String::new();
                 if let Some(e) = self.entries.get(self.sel) {
                     // A folder's name ends in a slash; it has no size to show.
@@ -1612,7 +1720,8 @@ impl Browser {
                 }
                 // The details come first; the key hints shrink to fit after them.
                 let room = self.width.saturating_sub(info.width());
-                let hint = ["   h Help  F4 Details  Q Quit", "   h Help"].into_iter().find(|h| h.width() <= room);
+                let full = if self.grid_shown() { "   h Help  F4 Details  Q Quit" } else { "   h Help  Q Quit" };
+                let hint = [full, "   h Help"].into_iter().find(|h| h.width() <= room);
                 p.text(self.theme.hint, hint.unwrap_or(""));
             }
             None => p.text(
@@ -1668,6 +1777,14 @@ pub(crate) fn human_size(n: u64) -> String {
         }
     }
     format!("{v:.0}E")
+}
+
+/// `t` as `ls -l` shows it, 12 wide: the time for the last six months,
+/// else the year.
+fn short_time(t: SystemTime, now: SystemTime) -> String {
+    let local = chrono::DateTime::<chrono::Local>::from(t);
+    let recent = now.duration_since(t).is_ok_and(|d| d < Duration::from_secs(183 * 24 * 60 * 60));
+    local.format(if recent { "%b %e %H:%M" } else { "%b %e  %Y" }).to_string()
 }
 
 fn format_time(t: SystemTime) -> String {
@@ -1751,6 +1868,19 @@ mod tests {
         assert_eq!(human_size(512), "512");
         assert_eq!(human_size(1_500_000), "1.4M");
         assert_eq!(human_size(50 * 1024 * 1024), "50M");
+    }
+
+    #[test]
+    fn dates_show_the_time_for_six_months_then_the_year() {
+        let now = SystemTime::now();
+        let day = Duration::from_secs(24 * 60 * 60);
+        let recent = short_time(now - 30 * day, now);
+        let old = short_time(now - 400 * day, now);
+        let ahead = short_time(now + 2 * day, now);
+        assert!(recent.contains(':') && recent.chars().count() == 12, "{recent}");
+        for d in [&old, &ahead] {
+            assert!(!d.contains(':') && d.chars().count() == 12 && d[8..].parse::<u32>().is_ok(), "{d}");
+        }
     }
 
     #[test]
@@ -2127,15 +2257,27 @@ mod tests {
     fn frame(b: &mut Browser, w: u16, h: u16) -> vt100::Parser {
         b.resize(w, h);
         let mut out = Vec::new();
-        b.draw(&mut out).unwrap();
+        // Draw until the preview is read and a folder's size counted (each
+        // starts with a frame).
         let give_up = Instant::now() + Duration::from_secs(5);
-        while b.waiting() && Instant::now() < give_up {
-            std::thread::sleep(Duration::from_millis(5));
-            b.tick();
+        loop {
+            out.clear();
+            b.draw(&mut out).unwrap();
+            let counting = |b: &Browser| b.pane_usage.as_ref().is_some_and(|u| !u.totals().done);
+            if !(b.waiting() || counting(b)) || Instant::now() >= give_up {
+                break;
+            }
+            while (b.waiting() || counting(b)) && Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(5));
+                b.tick();
+            }
         }
-        out.clear();
-        b.draw(&mut out).unwrap();
         crate::app::render(&out, w, h)
+    }
+
+    /// The preview pane's first column, as last laid out.
+    fn pane_x(b: &Browser) -> u16 {
+        b.pane_area().expect("the pane is shown").0 as u16
     }
 
     #[test]
@@ -2153,7 +2295,11 @@ mod tests {
         let dir = crate::paths::canonicalize(&dir).unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
-        let top = |b: &mut Browser| frame(b, 120, 12).screen().contents_between(2, 62, 2, 66).trim_end().to_string();
+        let top = |b: &mut Browser| {
+            let f = frame(b, 120, 12);
+            let x = pane_x(b) + 1;
+            f.screen().contents_between(2, x, 2, x + 4).trim_end().to_string()
+        };
         assert_eq!(b.entries[b.sel].name, "a.txt");
         assert_eq!(top(&mut b), "1");
 
@@ -2199,7 +2345,8 @@ mod tests {
         let mut out = Vec::new();
         b.draw(&mut out).unwrap();
         assert!(!b.waiting());
-        assert_eq!(crate::app::render(&out, 120, 12).screen().contents_between(2, 62, 2, 66).trim_end(), "2");
+        let x = pane_x(&b) + 1;
+        assert_eq!(crate::app::render(&out, 120, 12).screen().contents_between(2, x, 2, x + 4).trim_end(), "2");
         // F5 forgets them.
         b.refresh();
         assert!(b.cache.is_empty() && b.pane.is_none());
@@ -2216,19 +2363,20 @@ mod tests {
         b.truecolor = true;
         let f = frame(&mut b, 120, 24);
         let s = f.screen();
-        let cell = s.cell(2, 62).unwrap();
+        let x = pane_x(&b) + 1;
+        let cell = s.cell(2, x).unwrap();
         assert_eq!(cell.contents(), "▀");
         assert!(matches!(cell.fgcolor(), vt100::Color::Rgb(..)) && matches!(cell.bgcolor(), vt100::Color::Rgb(..)));
         // 14 rows of picture (two thirds of 21), a blank row, then the table.
-        assert_eq!(s.contents_between(15, 62, 15, 63), "▀");
-        assert!(s.contents_between(16, 61, 16, 120).trim().is_empty());
-        assert!(s.contents_between(17, 62, 17, 120).starts_with("Section"));
+        assert_eq!(s.contents_between(15, x, 15, x + 1), "▀");
+        assert!(s.contents_between(16, x - 1, 16, 120).trim().is_empty());
+        assert!(s.contents_between(17, x, 17, 120).starts_with("Section"));
 
         // Without 24-bit color, the 256-color palette.
         b.truecolor = false;
         b.forget_previews();
         let f = frame(&mut b, 120, 24);
-        assert!(matches!(f.screen().cell(2, 62).unwrap().fgcolor(), vt100::Color::Idx(16..=255)));
+        assert!(matches!(f.screen().cell(2, x).unwrap().fgcolor(), vt100::Color::Idx(16..=255)));
     }
 
     #[test]
@@ -2242,15 +2390,16 @@ mod tests {
         // Asked for, not read yet: the name, nothing else.
         assert!(b.waiting());
         let s = crate::app::render(&out, 120, 12);
-        assert_eq!(s.screen().contents_between(1, 61, 1, 120).trim_end(), " Zeta");
+        let x = pane_x(&b);
+        assert_eq!(s.screen().contents_between(1, x, 1, 120).trim_end(), " Zeta");
         // Once read, it shows.
         let s = frame(&mut b, 120, 12);
         assert!(!b.waiting());
-        assert_eq!(s.screen().contents_between(1, 61, 1, 120).trim_end(), " Zeta  0 entries");
+        assert_eq!(s.screen().contents_between(1, x, 1, 120).trim_end(), " Zeta  0 entries  0 bytes");
         // F5 rereads it.
         b.refresh();
         assert!(b.pane.is_none());
-        assert_eq!(frame(&mut b, 120, 12).screen().contents_between(1, 61, 1, 120).trim_end(), " Zeta  0 entries");
+        assert_eq!(frame(&mut b, 120, 12).screen().contents_between(1, x, 1, 120).trim_end(), " Zeta  0 entries  0 bytes");
     }
 
     #[test]
@@ -2260,26 +2409,27 @@ mod tests {
         fs::write(dir.join(&long), "").unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
         b.set_options(crate::app::test_options());
-        assert!(!frame(&mut b, 120, 12).screen().contents().contains('│'));
+        assert!(!frame(&mut b, 98, 12).screen().contents().contains('│'));
 
         press(&mut b, "P");
         assert!(b.prefs().preview);
-        let f = frame(&mut b, 120, 12);
+        // Two panes, below the width for three columns: the list takes
+        // half; the pane starts after the divider.
+        let f = frame(&mut b, 98, 12);
         let s = f.screen();
-        // The list takes half; the pane starts after the divider.
         for row in 1..=10 {
-            assert_eq!(s.contents_between(row, 60, row, 61), "│", "row {row}");
+            assert_eq!(s.contents_between(row, 49, row, 50), "│", "row {row}");
         }
-        assert_eq!(s.contents_between(1, 61, 1, 120).trim_end(), " Zeta  0 entries");
+        assert_eq!(s.contents_between(1, 50, 1, 98).trim_end(), " Zeta  0 entries  0 bytes");
         // The long name is cut off at the divider.
         let row = (0..12).find(|&r| s.contents_between(r, 0, r, 10).contains("nnnn")).unwrap();
-        assert!(s.contents_between(row, 0, row, 60).contains('…'));
+        assert!(s.contents_between(row, 0, row, 49).contains('…'));
 
         // It follows the selection.
         b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        let f = frame(&mut b, 120, 12);
-        assert!(f.screen().contents_between(1, 61, 1, 120).starts_with(" A.md  "));
-        assert_eq!(f.screen().contents_between(2, 62, 2, 63), "1");
+        let f = frame(&mut b, 98, 12);
+        assert!(f.screen().contents_between(1, 50, 1, 98).starts_with(" A.md  "));
+        assert_eq!(f.screen().contents_between(2, 51, 2, 52), "1");
 
         // A click on the pane doesn't select anything; one on the list does.
         let click = |column, row| MouseEvent {
@@ -2288,18 +2438,18 @@ mod tests {
             row,
             modifiers: KeyModifiers::NONE,
         };
-        assert!(b.on_mouse(click(80, 2)).is_none());
+        assert!(b.on_mouse(click(70, 2)).is_none());
         assert_eq!(b.entries[b.sel].name, "A.md");
         assert!(b.on_mouse(click(10, 2)).is_some());
         assert_eq!(b.entries[b.sel].name, "Zeta");
 
         // The help page takes the whole window; F6 turns the pane off too.
         b.on_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
-        assert!(!frame(&mut b, 120, 12).screen().contents().contains('│'));
+        assert!(!frame(&mut b, 98, 12).screen().contents().contains('│'));
         b.help = None;
         b.on_key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE));
         assert!(!b.prefs().preview);
-        assert!(!frame(&mut b, 120, 12).screen().contents().contains('│'));
+        assert!(!frame(&mut b, 98, 12).screen().contents().contains('│'));
     }
 
     #[test]
@@ -2307,10 +2457,12 @@ mod tests {
         let dir = fixture("preview-narrow");
         let mut b = Browser::new(&dir, false, Prefs::new(true).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
-        // The wide view fits beside the pane.
-        let f = frame(&mut b, 100, 10);
-        assert_eq!(f.screen().contents_between(1, 50, 1, 51), "│");
-        assert!(f.screen().contents_between(1, 0, 1, 50).contains("Zeta/"));
+        // Beside the pane, the wide view is a list of names, as wide as they
+        // need, but at least 20.
+        let f = frame(&mut b, 98, 10);
+        assert_eq!(f.screen().contents_between(1, 20, 1, 21), "│");
+        assert_eq!(f.screen().contents_between(1, 0, 1, 20).trim_end(), " ..");
+        assert_eq!(f.screen().contents_between(2, 0, 2, 20).trim_end(), " Zeta/");
         assert!(!frame(&mut b, 89, 10).screen().contents().contains('│'));
 
         // Turning it on in a narrow window says why it doesn't show.
@@ -2351,9 +2503,23 @@ mod tests {
         assert!(s.contains("rw-r-----"), "{s}");
         #[cfg(not(unix))]
         assert!(!s.contains("rw-"), "{s}");
-        // Narrow screens leave the column out to keep names readable.
-        b.resize(60, 8);
-        assert!(!screen(&mut b).contains("rw-r-----"));
+        // Narrower lists leave out permissions, then dates, keeping room for
+        // the names (here at most 5 wide); then the bottom line has them.
+        let row = |b: &mut Browser, w| {
+            let f = frame(b, w, 8);
+            let s = f.screen();
+            let r = (1..7).find(|&r| s.contents_between(r, 0, r, w).contains("a.txt")).unwrap();
+            (s.contents_between(r, 0, r, w), s.contents_between(7, 0, 7, w))
+        };
+        let (line, _) = row(&mut b, 38);
+        assert!(cfg!(not(unix)) || line.contains("rw-r-----"), "{line}");
+        let (line, bottom) = row(&mut b, 36);
+        assert!(!line.contains("rw-") && line.contains(":") && bottom.contains("Help"), "{line}");
+        b.select_name("a.txt");
+        let (line, bottom) = row(&mut b, 26);
+        assert!(line.trim_end().ends_with(" 600") && !line.contains(':'), "{line}");
+        assert!(bottom.starts_with(" 600 bytes  "), "{bottom}");
+        b.select_name("sub");
 
         // The wide view puts it on the bottom line for the selection.
         b.resize(80, 8);
@@ -2527,41 +2693,123 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_previewed_has_its_size_counted() {
+        let dir = columns_fixture("folder-size");
+        fs::write(dir.join("Zeta/sub/three.txt"), "x".repeat(100)).unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        let title = |b: &mut Browser| {
+            let f = frame(b, 98, 12);
+            let x = pane_x(b);
+            f.screen().contents_between(1, x, 1, 98).trim_end().to_string()
+        };
+        // Everything under it, as the files' lengths add up.
+        b.select_name("Zeta");
+        assert_eq!(title(&mut b), " Zeta  3 entries  151 bytes");
+        // Moving on stops the count; a file isn't counted, nor "..".
+        b.select_name("A.md");
+        title(&mut b);
+        assert!(b.pane_usage.is_none());
+        b.sel = 0;
+        let up = title(&mut b);
+        assert!(up.ends_with(" entries") && b.pane_usage.is_none(), "{up}");
+        // Coming back shows it at once; F5 counts again.
+        b.select_name("Zeta");
+        b.draw(&mut Vec::new()).unwrap();
+        assert!(b.pane_usage.is_none(), "not counted again");
+        assert_eq!(title(&mut b), " Zeta  3 entries  151 bytes");
+        b.refresh();
+        assert!(b.sizes_kept.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn left_and_right_move_across_columns_only_when_there_are_columns() {
+        let dir = columns_fixture("wide-keys");
+        let mut b = Browser::new(&dir, false, Prefs::new(true)).unwrap();
+        frame(&mut b, 80, 12);
+        assert!(b.grid().1 > 1);
+        assert_eq!(b.entries[b.sel].name, "Alpha");
+        code(&mut b, KeyCode::Right);
+        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "Zeta"));
+        code(&mut b, KeyCode::Left);
+        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "Alpha"));
+
+        // One column, as in a narrow window: they open and go up, as in the list.
+        for d in [&dir, &dir.join("Alpha")] {
+            fs::write(d.join("n".repeat(30)), "").unwrap();
+        }
+        b.refresh();
+        frame(&mut b, 40, 12);
+        assert_eq!(b.grid().1, 1);
+        code(&mut b, KeyCode::Right);
+        assert_eq!(b.dir, dir.join("Alpha"));
+        frame(&mut b, 40, 12);
+        assert_eq!(b.grid().1, 1);
+        code(&mut b, KeyCode::Left);
+        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "Alpha"));
+
+        // Beside the preview, as in Finder's columns, it's a list, whatever
+        // F4 says, and they go up and open.
+        b.set_options(crate::app::test_options());
+        b.preview = true;
+        let f = frame(&mut b, 98, 12);
+        assert!(f.screen().contents_between(2, 0, 2, 49).starts_with(" Alpha/ "));
+        assert!(f.screen().contents_between(3, 0, 3, 49).starts_with(" Zeta/ "));
+        code(&mut b, KeyCode::Right);
+        assert_eq!(b.dir, dir.join("Alpha"));
+        code(&mut b, KeyCode::Left);
+        assert_eq!(b.dir, dir);
+        code(&mut b, KeyCode::F(4));
+        assert!(!b.prefs().wide);
+        assert!(b.message.as_ref().is_some_and(|(m, _)| m.contains("once the preview is off")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn wide_windows_show_the_parent_folder_left_of_the_list() {
         let dir = columns_fixture("columns");
         let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
-        // 130 columns: the parent's column is 21 wide, then the list (54) and
-        // the pane, each after a divider.
-        let f = frame(&mut b, 130, 12);
+        // 100 columns: the parent's column is 16 wide; then the list, just
+        // names, as wide as they need but at least 20; then the pane. Each
+        // comes after a divider.
+        let f = frame(&mut b, 100, 12);
         let s = f.screen();
         for row in 1..=10 {
-            assert_eq!(s.contents_between(row, 21, row, 22), "│", "row {row}");
-            assert_eq!(s.contents_between(row, 76, row, 77), "│", "row {row}");
+            assert_eq!(s.contents_between(row, 16, row, 17), "│", "row {row}");
+            assert_eq!(s.contents_between(row, 37, row, 38), "│", "row {row}");
         }
-        let parent: Vec<String> = (1..=5).map(|r| s.contents_between(r, 0, r, 21).trim_end().to_string()).collect();
+        let parent: Vec<String> = (1..=5).map(|r| s.contents_between(r, 0, r, 16).trim_end().to_string()).collect();
         assert_eq!(parent, [" Alpha/", " Zeta/", " A.md", " b.txt", " c.rs"]);
         // This folder is marked; its sibling isn't.
         assert_ne!(s.cell(2, 3).unwrap().bgcolor(), s.cell(1, 3).unwrap().bgcolor());
-        assert!(s.contents_between(1, 22, 1, 76).starts_with(" .."));
-        assert!(s.contents_between(2, 22, 2, 76).starts_with(" sub/"));
-        assert_eq!(s.contents_between(1, 77, 1, 130).trim_end(), " sub  0 entries");
-        // Folders have no size (their slash says what they are); a file's
-        // size is right-aligned in five columns before its date.
-        let row = |r| s.contents_between(r, 22, r, 76);
-        assert!(row(2).starts_with(" sub/") && !row(2).contains("DIR"), "{}", row(2));
-        assert!(row(3).contains("     1  20"), "{}", row(3));
+        assert_eq!(s.contents_between(1, 38, 1, 100).trim_end(), " sub  0 entries  0 bytes");
+        // Just names, as in Finder; the bottom line has the selection's details.
+        let list: Vec<String> = (1..=4).map(|r| s.contents_between(r, 17, r, 37).trim_end().to_string()).collect();
+        assert_eq!(list, [" ..", " sub/", " one.txt", " two.txt"]);
+        assert!(s.contents_between(11, 0, 11, 100).starts_with(" 20"), "{}", s.contents_between(11, 0, 11, 100));
 
-        // Narrower than 125 columns, it's the list and the pane, half each.
-        let f = frame(&mut b, 124, 12);
-        assert_ne!(f.screen().contents_between(1, 20, 1, 21), "│");
-        assert_eq!(f.screen().contents_between(1, 62, 1, 63), "│");
-        assert!(f.screen().contents_between(1, 0, 1, 62).starts_with(" .."));
+        // Below 100 columns, it's the list and the pane.
+        let f = frame(&mut b, 99, 12);
+        assert_ne!(f.screen().contents_between(1, 16, 1, 17), "│");
+        assert_eq!(f.screen().contents_between(1, 20, 1, 21), "│");
+        assert_eq!(f.screen().contents_between(1, 0, 1, 20).trim_end(), " ..");
+
+        // A long name widens the list, up to half of what the parent's
+        // column leaves, and is cut off there.
+        fs::write(dir.join("Zeta").join("n".repeat(40)), "").unwrap();
+        b.refresh();
+        let f = frame(&mut b, 100, 12);
+        let s = f.screen();
+        assert_eq!(s.contents_between(1, 58, 1, 59), "│");
+        assert_eq!(s.contents_between(3, 17, 3, 58).trim_end(), format!(" {}…", "n".repeat(38)));
+        assert_eq!(s.contents_between(4, 17, 4, 58).trim_end(), " one.txt");
 
         // Not without the pane, nor while finding (matches are from many
         // folders), nor at the top of the file system.
         b.preview = false;
-        assert!(frame(&mut b, 130, 12).screen().contents_between(1, 0, 1, 10).starts_with(" .."));
+        assert!(frame(&mut b, 100, 12).screen().contents_between(1, 0, 1, 10).starts_with(" .."));
         b.preview = true;
         press(&mut b, "F");
         assert!(b.parent_width().is_none());
@@ -2569,13 +2817,13 @@ mod tests {
         fs::create_dir(dir.join(".secret")).unwrap();
         b.find = None;
         b.chdir(dir.join(".secret"), None);
-        let f = frame(&mut b, 130, 12);
-        let parent: Vec<String> = (1..=3).map(|r| f.screen().contents_between(r, 0, r, 21).trim_end().to_string()).collect();
+        let f = frame(&mut b, 100, 12);
+        let parent: Vec<String> = (1..=3).map(|r| f.screen().contents_between(r, 0, r, 16).trim_end().to_string()).collect();
         assert_eq!(parent, [" .secret/", " Alpha/", " Zeta/"]);
         assert_ne!(f.screen().cell(1, 3).unwrap().bgcolor(), f.screen().cell(2, 3).unwrap().bgcolor());
         let mut root = Browser::new(Path::new("/"), false, Prefs::new(false).previewing(true)).unwrap();
         root.set_options(crate::app::test_options());
-        root.resize(130, 12);
+        root.resize(100, 12);
         assert!(root.pane_area().is_some() && root.parent_width().is_none());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2588,7 +2836,8 @@ mod tests {
         b.select_name("Zeta");
         let shown = |b: &mut Browser| -> Vec<String> {
             let f = frame(b, 120, 12);
-            (2..=4).map(|r| f.screen().contents_between(r, 61, r, 120).trim_end().to_string()).collect()
+            let x = pane_x(b);
+            (2..=4).map(|r| f.screen().contents_between(r, x, r, 120).trim_end().to_string()).collect()
         };
         assert_eq!(shown(&mut b), [" sub/", " two.txt", " one.txt"]);
         // Reversed, smallest first; folders still first.

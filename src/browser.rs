@@ -962,7 +962,6 @@ impl Browser {
         let (_, cols) = self.grid();
         match k.code {
             KeyCode::Char('c') if ctrl => return Action::Quit,
-            KeyCode::Char('s') if ctrl => self.cycle_sort(),
             KeyCode::Char('r') if ctrl => self.refresh(),
             KeyCode::Esc if !self.tags.is_empty() => {
                 self.tags.clear();

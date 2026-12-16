@@ -2275,15 +2275,19 @@ mod tests {
         let mut out = Vec::new();
         // Draw until the preview is read and a folder's size counted (each
         // starts with a frame).
+        // The frame kept is one drawn with nothing left to finish before it
+        // (and nothing started by it): a count can end between a draw and
+        // the check after it.
         let give_up = Instant::now() + Duration::from_secs(5);
+        let busy = |b: &Browser| b.waiting() || b.pane_usage.as_ref().is_some_and(|u| !u.totals().done);
         loop {
+            let settled = !busy(b);
             out.clear();
             b.draw(&mut out).unwrap();
-            let counting = |b: &Browser| b.pane_usage.as_ref().is_some_and(|u| !u.totals().done);
-            if !(b.waiting() || counting(b)) || Instant::now() >= give_up {
+            if (settled && !busy(b)) || Instant::now() >= give_up {
                 break;
             }
-            while (b.waiting() || counting(b)) && Instant::now() < give_up {
+            while busy(b) && Instant::now() < give_up {
                 std::thread::sleep(Duration::from_millis(5));
                 b.tick();
             }

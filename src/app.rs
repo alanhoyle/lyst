@@ -132,6 +132,8 @@ pub(crate) struct Theme {
     pub hit: Style,
     pub current: Style,
     pub select: Style,
+    /// The browser's current folder, marked in its parent's column.
+    pub trail: Style,
     pub dir: Style,
     /// Text colors cycled across table columns.
     pub columns: [Color; 6],
@@ -153,6 +155,7 @@ impl Theme {
             hit: st(Color::Black, Color::DarkYellow),
             current: st(Color::Black, Color::Yellow),
             select: st(Color::Black, Color::Grey),
+            trail: st(Color::Reset, Color::DarkGrey),
             dir: Style { bold: true, ..st(Color::Cyan, Color::Reset) },
             columns: [Color::Reset, Color::DarkCyan, Color::DarkGreen, Color::DarkYellow, Color::DarkMagenta, Color::Blue],
         }
@@ -170,6 +173,7 @@ impl Theme {
             hit: st(Color::Black, Color::Grey),
             current: st(Color::Black, Color::Yellow),
             select: st(Color::DarkBlue, Color::Grey),
+            trail: st(Color::White, Color::Blue),
             dir: Style { bold: true, ..st(Color::White, Color::DarkBlue) },
             columns: [Color::Grey, Color::Yellow, Color::Cyan, Color::Green, Color::Magenta, Color::White],
         }

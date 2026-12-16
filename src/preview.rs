@@ -11,6 +11,7 @@
 //! The view itself is built on the UI thread from what was read.
 
 use crate::app::{App, Options};
+use crate::browser::{Entry, Listing};
 use crate::doc::Document;
 use crate::job::{Job, Limits};
 use std::fs;
@@ -49,6 +50,8 @@ pub enum Loaded {
     Doc(Box<Document>, String),
     /// A description: what the title says after the name, and lines.
     Lines(String, Vec<String>),
+    /// A folder: what the title says after the name, and its first entries.
+    Dir(String, Vec<Entry>),
     /// An image: its metadata table, the picture, and the file's size.
     Image(Box<Document>, crate::picture::Picture, String),
 }
@@ -58,6 +61,8 @@ pub enum Content {
     View(Box<App>),
     /// A description, one line per row.
     Lines(Vec<String>),
+    /// A folder's first entries, listed as the browser lists them.
+    Dir(Vec<Entry>),
     /// An image, with its metadata table under it if there's room.
     Image(crate::picture::Picture, Option<Box<App>>),
 }
@@ -110,25 +115,30 @@ impl Preview {
             Loaded::Lines(about, lines) => {
                 Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Lines(lines) }
             }
+            Loaded::Dir(about, entries) => {
+                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Dir(entries) }
+            }
         }
     }
 }
 
 /// Reads what the preview of `path` shows, within this thread's job's
-/// limits, for a pane `cells` (columns, rows) in size. `hidden` says
-/// whether a directory's dotfiles are listed.
-pub fn read(path: &Path, hidden: bool, (cols, rows): (usize, usize)) -> Loaded {
+/// limits, for a pane `cells` (columns, rows) in size. A folder is listed
+/// as `listing` says, as the browser lists it.
+pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loaded {
     let lines = |about: String, lines: Vec<String>| Loaded::Lines(about, lines);
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => return lines(String::new(), vec![format!("Can't read it: {e}")]),
     };
     if meta.is_dir() {
-        return match list_dir(path, hidden, rows) {
-            Ok((count, more, names)) => {
-                let plus = if more { "+" } else { "" };
-                let about = format!("{count}{plus} {}", if count == 1 && !more { "entry" } else { "entries" });
-                lines(about, names)
+        return match crate::browser::read_entries(path, listing, MAX_ENTRIES) {
+            Ok(mut l) => {
+                let count = l.entries.len();
+                let plus = if l.more { "+" } else { "" };
+                let about = format!("{count}{plus} {}", if count == 1 && !l.more { "entry" } else { "entries" });
+                l.entries.truncate(rows);
+                Loaded::Dir(about, l.entries)
             }
             Err(e) => lines(String::new(), vec![format!("Can't list it: {e}")]),
         };
@@ -229,7 +239,7 @@ impl Loader {
 
     /// Starts the read once the selection has settled, and returns the
     /// preview asked for once it's read.
-    pub fn poll(&mut self, hidden: bool, cells: (usize, usize)) -> Option<(PathBuf, Loaded)> {
+    pub fn poll(&mut self, listing: &Listing, cells: (usize, usize)) -> Option<(PathBuf, Loaded)> {
         let (path, asked) = self.asked.clone()?;
         if let Some(r) = &self.running {
             let loaded = match r.rx.try_recv() {
@@ -244,12 +254,12 @@ impl Loader {
             return Some((path, loaded));
         }
         if asked.elapsed() >= SETTLE && self.threads.load(Ordering::Relaxed) < MAX_THREADS {
-            self.start(path, hidden, cells);
+            self.start(path, listing.clone(), cells);
         }
         None
     }
 
-    fn start(&mut self, path: PathBuf, hidden: bool, cells: (usize, usize)) {
+    fn start(&mut self, path: PathBuf, listing: Listing, cells: (usize, usize)) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let job = Job { cancel: cancel.clone(), limits: self.limits };
@@ -264,7 +274,7 @@ impl Loader {
                 }
             }
             let _done = Done(threads);
-            let loaded = crate::job::run(job, || read(&path, hidden, cells));
+            let loaded = crate::job::run(job, || read(&path, &listing, cells));
             let _ = tx.send(loaded);
         });
         if spawned.is_err() {
@@ -272,29 +282,6 @@ impl Loader {
         }
         self.running = Some(Running { cancel, rx });
     }
-}
-
-/// The number of entries in `dir` (up to `MAX_ENTRIES`, and whether there
-/// are more), and the first `rows` names in order, directories first.
-fn list_dir(dir: &Path, hidden: bool, rows: usize) -> io::Result<(usize, bool, Vec<String>)> {
-    let mut names = Vec::new();
-    let mut more = false;
-    for (i, e) in fs::read_dir(dir)?.enumerate() {
-        if i == MAX_ENTRIES {
-            more = true;
-            break;
-        }
-        let Ok(e) = e else { continue };
-        let name = e.file_name().to_string_lossy().into_owned();
-        if !hidden && name.starts_with('.') {
-            continue;
-        }
-        let is_dir = fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
-        names.push((!is_dir, name.to_lowercase(), if is_dir { format!("{name}/") } else { name }));
-    }
-    let count = names.len();
-    names.sort();
-    Ok((count, more, names.into_iter().take(rows).map(|(_, _, n)| n).collect()))
 }
 
 #[cfg(unix)]
@@ -333,7 +320,7 @@ mod tests {
     /// What `read` gives for `path` in a preview's job, `rows` rows high.
     fn read_rows(path: &Path, hidden: bool, rows: usize) -> Preview {
         let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
-        let loaded = crate::job::run(job, || read(path, hidden, (40, rows)));
+        let loaded = crate::job::run(job, || read(path, &Listing::plain(hidden), (40, rows)));
         Preview::new(path.to_owned(), loaded, &crate::app::test_options(), (0, 0, 40, rows))
     }
 
@@ -345,6 +332,14 @@ mod tests {
         match &p.content {
             Content::Lines(l) => l,
             _ => panic!("expected a description, got: {}", p.about),
+        }
+    }
+
+    /// A folder preview's entries, as labeled in the list.
+    fn names(p: &Preview) -> Vec<String> {
+        match &p.content {
+            Content::Dir(e) => e.iter().map(Entry::label).collect(),
+            _ => panic!("expected a folder, got: {}", p.about),
         }
     }
 
@@ -423,7 +418,7 @@ mod tests {
         }
         fs::write(d.join("many.tar"), tar.into_inner().unwrap()).unwrap();
         let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
-        let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), false, (40, 10))) else { panic!() };
+        let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), &Listing::plain(false), (40, 10))) else { panic!() };
         let text = String::from_utf8_lossy(&doc.all()).into_owned();
         assert!(text.contains("\n# Listing only the first 1000 entries\n"), "{}", &text[..200]);
         assert!(text.contains("f999\n") && !text.contains("f1000"));
@@ -449,10 +444,10 @@ mod tests {
         }
         let p = preview(&d);
         assert_eq!(p.about, "3 entries");
-        assert_eq!(lines(&p), ["zdir/", "A.txt", "b.txt"]);
+        assert_eq!(names(&p), ["zdir/", "A.txt", "b.txt"]);
         let p = read_rows(&d, true, 2);
         assert_eq!(p.about, "4 entries");
-        assert_eq!(lines(&p), ["zdir/", ".hidden"]);
+        assert_eq!(names(&p), ["zdir/", ".hidden"]);
         assert!(lines(&preview(&d.join("missing")))[0].starts_with("Can't read it"));
     }
 
@@ -470,7 +465,7 @@ mod tests {
     fn wait(l: &mut Loader) -> PathBuf {
         let give_up = Instant::now() + Duration::from_secs(5);
         while Instant::now() < give_up {
-            if let Some((p, _)) = l.poll(false, (40, 10)) {
+            if let Some((p, _)) = l.poll(&Listing::plain(false), (40, 10)) {
                 return p;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -485,11 +480,11 @@ mod tests {
             fs::write(d.join(format!("{i}.txt")), "x").unwrap();
         }
         let mut l = Loader::new(Limits::PREVIEW);
-        assert!(l.poll(false, (40, 10)).is_none());
+        assert!(l.poll(&Listing::plain(false), (40, 10)).is_none());
         // Passing through 50 files quickly reads only the one stopped on.
         for i in 0..50 {
             l.request(&d.join(format!("{i}.txt")));
-            assert!(l.poll(false, (40, 10)).is_none());
+            assert!(l.poll(&Listing::plain(false), (40, 10)).is_none());
         }
         assert_eq!(l.asked(), Some(d.join("49.txt").as_path()));
         assert_eq!(wait(&mut l), d.join("49.txt"));
@@ -499,7 +494,7 @@ mod tests {
         // Moving on drops the one being read: only the new one arrives.
         l.request(&d.join("1.txt"));
         std::thread::sleep(SETTLE);
-        assert!(l.poll(false, (40, 10)).is_none());
+        assert!(l.poll(&Listing::plain(false), (40, 10)).is_none());
         assert_eq!(l.started, 2);
         l.request(&d.join("2.txt"));
         assert_eq!(wait(&mut l), d.join("2.txt"));
@@ -512,6 +507,6 @@ mod tests {
         assert_eq!(wait(&mut l), d.join("3.txt"));
         assert_eq!(l.started, 4);
         l.cancel();
-        assert!(l.poll(false, (40, 10)).is_none());
+        assert!(l.poll(&Listing::plain(false), (40, 10)).is_none());
     }
 }

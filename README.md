@@ -91,8 +91,9 @@ time. Other compressed files are read up to 1 GB.
 
 ## What it does
 
-- **File browser** like LIST's opening screen, with a preview pane, find by
-  name, tagging, disk usage, recent directories and `ls` colors
+- **File browser** like LIST's opening screen, with a preview pane (three
+  columns, like Finder's, in wide windows), find by name, tagging, disk usage,
+  recent directories and `ls` colors
 - **Viewer** with search (literal or regex), filtering, bookmarks, line numbers,
   wrapping, and follow mode like `tail -f`
 - **Hands off** to your editor (`V`), the default application (`O`) or a web

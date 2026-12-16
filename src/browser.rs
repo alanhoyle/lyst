@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -21,6 +22,10 @@ const PREVIEWS_KEPT: usize = 8;
 
 /// The narrowest the file list gets beside the preview pane.
 const LIST_MIN_WIDTH: usize = 40;
+
+/// The narrowest window the parent folder's column is shown in, left of
+/// the list, when the preview pane is on.
+const COLUMNS_MIN_WIDTH: usize = 125;
 
 /// Browser settings that persist when the browser is reopened.
 #[derive(Clone, Copy)]
@@ -109,7 +114,7 @@ impl Sort {
     }
 }
 
-struct Entry {
+pub(crate) struct Entry {
     name: String,
     path: PathBuf,
     is_dir: bool,
@@ -149,7 +154,7 @@ impl Entry {
         (self.size, self.modified)
     }
 
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         if self.is_dir && self.name != ".." {
             format!("{}/", self.name)
         } else if self.is_link {
@@ -165,6 +170,90 @@ impl Entry {
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default()
     }
+}
+
+/// How folders are listed: in the list, the parent folder's column, and
+/// the preview of a folder.
+#[derive(Clone)]
+pub(crate) struct Listing {
+    hidden: bool,
+    sort: Sort,
+    reverse: bool,
+    /// ls's colors, and the style they're laid over.
+    colors: Option<(Arc<crate::filecolors::FileColors>, Style)>,
+}
+
+impl Listing {
+    /// By name, uncolored; `hidden` says whether dotfiles are listed.
+    #[cfg(test)]
+    pub(crate) fn plain(hidden: bool) -> Listing {
+        Listing { hidden, sort: Sort::Name, reverse: false, colors: None }
+    }
+}
+
+/// A folder's entries as read by `read_entries`.
+pub(crate) struct Listed {
+    pub entries: Vec<Entry>,
+    /// Whether there were more than were read.
+    pub more: bool,
+    /// How many entries couldn't be examined, and the first error.
+    unexamined: Option<(usize, io::Error)>,
+}
+
+/// Reads up to `limit` of `dir`'s entries, sorted as `l` says: directories
+/// first, in either order.
+pub(crate) fn read_entries(dir: &Path, l: &Listing, limit: usize) -> io::Result<Listed> {
+    let mut entries = Vec::new();
+    let mut unexamined: Option<(usize, io::Error)> = None;
+    let mut more = false;
+    for e in fs::read_dir(dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !l.hidden && name.starts_with('.') {
+            continue;
+        }
+        if entries.len() == limit {
+            more = true;
+            break;
+        }
+        let path = e.path();
+        let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
+        // Follow symlinks so links to directories behave like directories.
+        let meta = match fs::metadata(&path).or_else(|_| e.metadata()) {
+            Ok(meta) => meta,
+            Err(err) => {
+                // A directory that can be read but not searched (r-- with
+                // no x) lists names but can't stat them: show the names
+                // with what the listing itself says.
+                match &mut unexamined {
+                    Some((n, _)) => *n += 1,
+                    None => unexamined = Some((1, err)),
+                }
+                let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                entries.push(Entry::new(name, path, is_dir, is_link, None, None));
+                continue;
+            }
+        };
+        let color = l.colors.as_ref().and_then(|(c, base)| c.entry(&e, *base));
+        entries.push(Entry::new(name, path, meta.is_dir(), is_link, Some(&meta), color));
+    }
+    let (sort, reverse) = (l.sort, l.reverse);
+    entries.sort_by(|a, b| {
+        // Directories come first, in either order.
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
+            let order = match sort {
+                // Directory sizes and extensions aren't meaningful; keep them alphabetical.
+                _ if a.is_dir => Ordering::Equal,
+                Sort::Name => Ordering::Equal,
+                Sort::Ext => a.ext().cmp(&b.ext()),
+                Sort::Size => b.size.cmp(&a.size),
+                Sort::Date => b.modified.cmp(&a.modified),
+            }
+            .then_with(by_name);
+            if reverse { order.reverse() } else { order }
+        })
+    });
+    Ok(Listed { entries, more, unexamined })
 }
 
 pub const HELP: &str = "\
@@ -205,7 +294,9 @@ DISPLAY
   F4                        one line per file, or columns
   F5 or Ctrl-R              reread the directory
   P or F6                   show the selected file in a pane beside the
-                            list (in windows at least 90 columns wide)
+                            list (in windows at least 90 columns wide);
+                            from 125 columns, the parent folder shows on
+                            the left too, like Finder's column view
   Shift + arrows, PgUp,     scroll the preview (the mouse wheel over it
     PgDn, Home or End       does too)
 
@@ -291,7 +382,10 @@ pub struct Browser {
     message: Option<(String, bool)>,
     theme: Theme,
     /// ls's colors, unless turned off or in classic colors.
-    colors: Option<crate::filecolors::FileColors>,
+    colors: Option<Arc<crate::filecolors::FileColors>>,
+    /// The parent folder's entries for its column, once read: the folder
+    /// they're from, and them.
+    parent_list: Option<(PathBuf, Vec<Entry>)>,
     width: usize,
     height: usize,
 }
@@ -332,7 +426,8 @@ impl Browser {
             last_click: None,
             message: None,
             theme: Theme::new(classic),
-            colors: (prefs.colors && !classic).then(crate::filecolors::FileColors::from_env),
+            colors: (prefs.colors && !classic).then(|| Arc::new(crate::filecolors::FileColors::from_env())),
+            parent_list: None,
             width: w as usize,
             height: h as usize,
         };
@@ -346,52 +441,7 @@ impl Browser {
     }
 
     fn load(&mut self) -> io::Result<()> {
-        let mut entries = Vec::new();
-        // Entries that couldn't be examined, and the first error.
-        let mut unexamined: Option<(usize, io::Error)> = None;
-        for e in fs::read_dir(&self.dir)?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !self.show_hidden && name.starts_with('.') {
-                continue;
-            }
-            let path = e.path();
-            let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
-            // Follow symlinks so links to directories behave like directories.
-            let meta = match fs::metadata(&path).or_else(|_| e.metadata()) {
-                Ok(meta) => meta,
-                Err(err) => {
-                    // A directory that can be read but not searched (r-- with
-                    // no x) lists names but can't stat them: show the names
-                    // with what the listing itself says.
-                    match &mut unexamined {
-                        Some((n, _)) => *n += 1,
-                        None => unexamined = Some((1, err)),
-                    }
-                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                    entries.push(Entry::new(name, path, is_dir, is_link, None, None));
-                    continue;
-                }
-            };
-            let color = self.colors.as_ref().and_then(|c| c.entry(&e, self.theme.text));
-            entries.push(Entry::new(name, path, meta.is_dir(), is_link, Some(&meta), color));
-        }
-        let (sort, reverse) = (self.sort, self.reverse);
-        entries.sort_by(|a, b| {
-            // Directories come first, in either order.
-            b.is_dir.cmp(&a.is_dir).then_with(|| {
-                let by_name = || a.name.to_lowercase().cmp(&b.name.to_lowercase());
-                let order = match sort {
-                    // Directory sizes and extensions aren't meaningful; keep them alphabetical.
-                    _ if a.is_dir => Ordering::Equal,
-                    Sort::Name => Ordering::Equal,
-                    Sort::Ext => a.ext().cmp(&b.ext()),
-                    Sort::Size => b.size.cmp(&a.size),
-                    Sort::Date => b.modified.cmp(&a.modified),
-                }
-                .then_with(by_name);
-                if reverse { order.reverse() } else { order }
-            })
-        });
+        let Listed { mut entries, unexamined, .. } = read_entries(&self.dir, &self.listing(), usize::MAX)?;
         if let Some(parent) = self.dir.parent() {
             let meta = fs::metadata(parent).ok();
             let color = self.colors.as_ref().and_then(|c| c.dir(self.theme.text));
@@ -407,9 +457,20 @@ impl Browser {
         Ok(())
     }
 
+    /// How folders are listed, as now set.
+    fn listing(&self) -> Listing {
+        Listing {
+            hidden: self.show_hidden,
+            sort: self.sort,
+            reverse: self.reverse,
+            colors: self.colors.clone().map(|c| (c, self.theme.text)),
+        }
+    }
+
     /// Re-reads the directory, keeping the selection on the same name.
     pub fn refresh(&mut self) {
         self.forget_previews();
+        self.parent_list = None;
         if self.find.is_some() {
             return self.update_find(true);
         }
@@ -517,20 +578,43 @@ impl Browser {
         self.forget_previews();
     }
 
-    /// The preview pane's first column and width, when it's shown: on,
-    /// the window wide enough for it, and no help page over everything.
-    fn pane_area(&self) -> Option<(usize, usize)> {
-        if !self.preview || self.opts.is_none() || self.help.is_some() || self.width < PREVIEW_MIN_WIDTH {
-            return None;
-        }
-        let list = (self.width / 2).max(LIST_MIN_WIDTH);
-        // One column between them for the divider.
-        Some((list + 1, self.width - list - 1))
+    /// Whether the preview pane is shown: on, the window wide enough for
+    /// it, and no help page over everything.
+    fn pane_shown(&self) -> bool {
+        self.preview && self.opts.is_some() && self.help.is_none() && self.width >= PREVIEW_MIN_WIDTH
     }
 
-    /// The width of the file list: all of the window, less the pane.
+    /// The width of the parent folder's column, when it's shown: with the
+    /// preview pane, in a window wide enough for three columns, for a
+    /// folder that has a parent, and not while finding (whose matches are
+    /// from many folders).
+    fn parent_width(&self) -> Option<usize> {
+        let shown = self.pane_shown() && self.width >= COLUMNS_MIN_WIDTH && self.find.is_none() && self.dir.parent().is_some();
+        shown.then(|| (self.width / 6).clamp(16, 30))
+    }
+
+    /// The preview pane's first column and width, when it's shown: half of
+    /// what the parent folder's column leaves.
+    fn pane_area(&self) -> Option<(usize, usize)> {
+        if !self.pane_shown() {
+            return None;
+        }
+        let left = self.parent_width().map_or(0, |w| w + 1);
+        let rest = self.width - left;
+        let list = (rest / 2).max(LIST_MIN_WIDTH);
+        // One column between them for the divider.
+        Some((left + list + 1, rest - list - 1))
+    }
+
+    /// The file list's first column and width: between the parent folder's
+    /// column and the preview pane, if they're shown.
+    fn list_area(&self) -> (usize, usize) {
+        let x = self.parent_width().map_or(0, |w| w + 1);
+        (x, self.pane_area().map_or(self.width, |(px, _)| px - 1) - x)
+    }
+
     fn list_width(&self) -> usize {
-        self.pane_area().map_or(self.width, |(x, _)| x - 1)
+        self.list_area().1
     }
 
     /// Scrolls the preview shown with `scroll`; false if none is shown or
@@ -570,12 +654,17 @@ impl Browser {
 
     fn chdir(&mut self, dir: PathBuf, select: Option<String>) {
         let old = std::mem::replace(&mut self.dir, dir);
+        let left = std::mem::take(&mut self.entries);
         if let Err(e) = self.load() {
             let msg = format!("{}: {e}", self.dir.display());
             self.dir = old;
-            let _ = self.load();
+            self.entries = left;
             return self.error(msg);
         }
+        // Going into a folder, the one left is the parent's column as it was
+        // listed; otherwise it's read when it's shown.
+        let into = self.find.is_none() && self.dir.parent() == Some(old.as_path());
+        self.parent_list = into.then(|| (old, left.into_iter().filter(|e| e.name != "..").collect()));
         self.sel = usize::from(self.entries.len() > 1 && self.entries[0].name == "..");
         self.top = 0;
         if let Some(n) = select {
@@ -1020,20 +1109,24 @@ impl Browser {
             self.goto = None;
             return Some(Action::None);
         }
-        if m.column as usize >= self.list_width() {
+        let (list_x, list_w) = self.list_area();
+        if m.column as usize >= list_x + list_w {
             // Over the pane: the wheel scrolls the preview.
             return self.scroll_preview(|app| app.wheel_preview(m.kind)).then_some(Action::None);
+        }
+        if (m.column as usize) < list_x {
+            return self.parent_click(m);
         }
         match m.kind {
             MouseEventKind::ScrollDown => self.sel = (self.sel + 3 * cols).min(last),
             MouseEventKind::ScrollUp => self.sel = self.sel.saturating_sub(3 * cols),
             MouseEventKind::Down(MouseButton::Left) => {
                 let row = m.row as usize;
-                if row == 0 || row > self.rows() || m.column as usize >= self.list_width() {
+                if row == 0 || row > self.rows() {
                     return None;
                 }
-                // Column 0 is the left margin; each grid cell is `colw` wide.
-                let col = if self.wide { ((m.column as usize).saturating_sub(1) / colw).min(cols - 1) } else { 0 };
+                // The list's first column is a margin; each grid cell is `colw` wide.
+                let col = if self.wide { ((m.column as usize - list_x).saturating_sub(1) / colw).min(cols - 1) } else { 0 };
                 let i = (self.top + row - 1) * cols + col;
                 if i >= self.entries.len() {
                     return None;
@@ -1051,6 +1144,34 @@ impl Browser {
                 self.last_click = Some((i, Instant::now()));
             }
             MouseEventKind::Down(MouseButton::Right) => self.parent(),
+            _ => return None,
+        }
+        self.message = None;
+        self.jump = None;
+        Some(Action::None)
+    }
+
+    /// A click in the parent folder's column: a folder opens, as in
+    /// Finder, and a file is selected in the parent folder. The right
+    /// button goes up, as anywhere.
+    fn parent_click(&mut self, m: MouseEvent) -> Option<Action> {
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Right) => self.parent(),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let row = m.row as usize;
+                let (entries, mark) = self.parent_view();
+                if row == 0 || row > self.rows() || Some(row - 1) == mark || Some(m.column as usize) == self.parent_width() {
+                    return None;
+                }
+                let e = entries.get(row - 1)?;
+                let (path, name, is_dir) = (e.path.clone(), e.name.clone(), e.is_dir);
+                if is_dir {
+                    self.chdir(path, None);
+                } else {
+                    self.parent();
+                    self.select_name(&name);
+                }
+            }
             _ => return None,
         }
         self.message = None;
@@ -1123,6 +1244,10 @@ impl Browser {
         } else {
             self.draw_list(out)?;
         }
+        if let Some(w) = self.parent_width() {
+            self.load_parent();
+            self.draw_parent(out, w)?;
+        }
         if let Some((x, w)) = self.pane_area() {
             self.draw_pane(out, x, w)?;
         } else {
@@ -1164,7 +1289,7 @@ impl Browser {
         let Some((x, w)) = self.pane_area() else { return false };
         let rows = self.rows();
         let area = Self::content_area(x, w, rows);
-        if let Some((path, loaded)) = self.loader.poll(self.show_hidden, (area.2, area.3)) {
+        if let Some((path, loaded)) = self.loader.poll(&self.listing(), (area.2, area.3)) {
             let selected = self.entries.get(self.sel).is_some_and(|e| e.path == path);
             if let (true, Some(opts)) = (selected, &self.opts) {
                 let mut p = crate::preview::Preview::new(path, loaded, opts, area);
@@ -1261,6 +1386,9 @@ impl Browser {
                     p.finish(out, y + 2, self.theme.text)?;
                 }
             }
+            crate::preview::Content::Dir(entries) => {
+                draw_entries(out, &self.theme, self.colors.is_some(), (x, 2, w, rows - 1), entries, None)?;
+            }
             crate::preview::Content::Image(picture, table) => {
                 let used = picture.rows.len() + 1;
                 for y in 0..area.3 {
@@ -1281,10 +1409,58 @@ impl Browser {
         Ok(())
     }
 
+    /// Reads the parent folder's entries for its column, unless they're
+    /// already read.
+    fn load_parent(&mut self) {
+        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else { return };
+        if self.parent_list.as_ref().is_none_or(|(p, _)| *p != parent) {
+            // This folder is listed even if it's hidden and dotfiles aren't.
+            let here = self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut listing = self.listing();
+            let hidden_here = here.starts_with('.') && !listing.hidden;
+            listing.hidden |= hidden_here;
+            // A parent that can't be read shows empty.
+            let mut entries = read_entries(&parent, &listing, usize::MAX).map(|l| l.entries).unwrap_or_default();
+            if hidden_here {
+                entries.retain(|e| !e.name.starts_with('.') || e.name == here);
+            }
+            self.parent_list = Some((parent, entries));
+        }
+    }
+
+    /// The parent folder's column as shown: its entries from the first
+    /// one shown, and which of those is this folder. This folder stays in
+    /// view, near the middle once it's past the first screen.
+    fn parent_view(&self) -> (&[Entry], Option<usize>) {
+        let entries = match &self.parent_list {
+            Some((p, e)) if Some(p.as_path()) == self.dir.parent() => e.as_slice(),
+            _ => &[],
+        };
+        let here = self.dir.file_name().map(|n| n.to_string_lossy());
+        let mark = entries.iter().position(|e| Some(e.name.as_str()) == here.as_deref());
+        let rows = self.rows();
+        let top = mark.map_or(0, |i| i.saturating_sub(rows / 2).min(entries.len().saturating_sub(rows)));
+        (&entries[top..], mark.map(|i| i - top))
+    }
+
+    /// The parent folder's column, `w` wide at the left, and its divider.
+    fn draw_parent(&self, out: &mut impl Write, w: usize) -> io::Result<()> {
+        let rows = self.rows();
+        let (entries, mark) = self.parent_view();
+        draw_entries(out, &self.theme, self.colors.is_some(), (0, 1, w, rows), entries, mark)?;
+        for y in 1..=rows {
+            let mut p = Painter::new_at(w, 1);
+            p.text(self.theme.gutter, "│");
+            p.finish(out, y, self.theme.text)?;
+        }
+        Ok(())
+    }
+
     fn draw_grid(&self, out: &mut impl Write, colw: usize, cols: usize) -> io::Result<()> {
         let cell = colw.saturating_sub(2).max(1);
+        let (x, width) = self.list_area();
         for y in 0..self.rows() {
-            let mut p = Painter::new(self.list_width());
+            let mut p = Painter::new_at(x, width);
             p.text(self.theme.text, " ");
             for c in 0..cols {
                 let i = (self.top + y) * cols + c;
@@ -1309,13 +1485,15 @@ impl Browser {
 
     fn draw_list(&self, out: &mut impl Write) -> io::Result<()> {
         let rows = self.rows();
-        let width = self.list_width();
+        let (x, width) = self.list_area();
         // Permissions only on Unix, and only when names keep a fair width.
         let perms = cfg!(unix) && width >= 64;
-        let meta_w = if perms { 37 } else { 26 }; // "  12.3M  2026-11-25 21:16  rwxr-xr-x"
+        // A size is at most 5 wide (see human_size); folders have none, as
+        // their names end in a slash.
+        let meta_w = if perms { 35 } else { 24 }; // " 12.3M  2026-11-25 21:16  rwxr-xr-x"
         let name_w = width.saturating_sub(meta_w + 2).max(8);
         for y in 0..rows {
-            let mut p = Painter::new(width);
+            let mut p = Painter::new_at(x, width);
             let i = self.top + y;
             let fill = if i == self.sel { self.theme.select } else { self.theme.text };
             if let Some(e) = self.entries.get(i) {
@@ -1329,13 +1507,13 @@ impl Browser {
                 p.text(style, &name);
                 p.text(style, &" ".repeat(name_w.saturating_sub(name.width())));
                 let size = match e.size {
-                    _ if e.is_dir => "<DIR>".to_string(),
+                    _ if e.is_dir => String::new(),
                     Some(n) => human_size(n),
                     None => "?".to_string(),
                 };
                 let date = e.modified.map(format_time).unwrap_or_default();
                 let meta_style = if i == self.sel { self.theme.select } else { self.theme.gutter };
-                p.text(meta_style, &format!(" {size:>7}  {date:<16}"));
+                p.text(meta_style, &format!(" {size:>5}  {date:<16}"));
                 if perms {
                     let mode = e.mode.map(crate::usage::perms).unwrap_or_default();
                     p.text(meta_style, &format!("  {mode:<9}"));
@@ -1419,16 +1597,17 @@ impl Browser {
                 // for the selection.
                 let mut info = String::new();
                 if let Some(e) = self.entries.get(self.sel) {
+                    // A folder's name ends in a slash; it has no size to show.
                     let size = match e.size {
-                        _ if e.is_dir => "<DIR>".to_string(),
-                        Some(n) => format!("{n} bytes"),
-                        None => "size unknown".to_string(),
+                        _ if e.is_dir => String::new(),
+                        Some(n) => format!("{n} bytes  "),
+                        None => "size unknown  ".to_string(),
                     };
                     let date = e.modified.map(format_time).unwrap_or_default();
                     let mode = e.mode.map(|m| format!("  {}", crate::usage::mode_string(m))).unwrap_or_default();
                     let owner = owner_text(e.owner);
                     let owner = if owner.is_empty() { owner } else { format!("  {owner}") };
-                    info = format!(" {size}  {date}{mode}{owner}");
+                    info = format!(" {size}{date}{mode}{owner}");
                     p.text(self.theme.text, &info);
                 }
                 // The details come first; the key hints shrink to fit after them.
@@ -1493,6 +1672,37 @@ pub(crate) fn human_size(n: u64) -> String {
 
 fn format_time(t: SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// Entries listed by name in the rectangle `(x, y, w, rows)`, as the
+/// parent folder's column and a folder's preview show them; `mark` is the
+/// one highlighted, if any.
+fn draw_entries(
+    out: &mut impl Write,
+    theme: &Theme,
+    colored: bool,
+    (x, y, w, rows): (usize, usize, usize, usize),
+    entries: &[Entry],
+    mark: Option<usize>,
+) -> io::Result<()> {
+    for row in 0..rows {
+        let mut p = Painter::new_at(x, w);
+        let mut fill = theme.text;
+        if let Some(e) = entries.get(row) {
+            let style = match () {
+                _ if mark == Some(row) => theme.trail,
+                _ if colored => e.color.unwrap_or(theme.text),
+                _ if e.is_dir => theme.dir,
+                _ => theme.text,
+            };
+            if mark == Some(row) {
+                fill = theme.trail;
+            }
+            p.text(style, &format!(" {}", truncate_right(&e.label(), w.saturating_sub(2).max(1))));
+        }
+        p.finish(out, y + row, fill)?;
+    }
+    Ok(())
 }
 
 fn truncate_right(s: &str, w: usize) -> String {
@@ -2303,5 +2513,137 @@ mod tests {
         assert!(s.contains("a.txt") && s.contains("sub/"), "{s}");
         // An unknown size shows as "?" in the size column, not as 0.
         assert!(s.contains("       ?  "), "{s}");
+    }
+
+    /// The fixture with a second folder, and files and a folder in Zeta.
+    fn columns_fixture(tag: &str) -> PathBuf {
+        let dir = fixture(tag);
+        fs::create_dir_all(dir.join("Alpha")).unwrap();
+        fs::create_dir_all(dir.join("Zeta/sub")).unwrap();
+        fs::write(dir.join("Zeta/one.txt"), "1").unwrap();
+        fs::write(dir.join("Zeta/two.txt"), "x".repeat(50)).unwrap();
+        // As the browser has it (macOS's temporary folder is under a link).
+        crate::paths::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn wide_windows_show_the_parent_folder_left_of_the_list() {
+        let dir = columns_fixture("columns");
+        let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        // 130 columns: the parent's column is 21 wide, then the list (54) and
+        // the pane, each after a divider.
+        let f = frame(&mut b, 130, 12);
+        let s = f.screen();
+        for row in 1..=10 {
+            assert_eq!(s.contents_between(row, 21, row, 22), "│", "row {row}");
+            assert_eq!(s.contents_between(row, 76, row, 77), "│", "row {row}");
+        }
+        let parent: Vec<String> = (1..=5).map(|r| s.contents_between(r, 0, r, 21).trim_end().to_string()).collect();
+        assert_eq!(parent, [" Alpha/", " Zeta/", " A.md", " b.txt", " c.rs"]);
+        // This folder is marked; its sibling isn't.
+        assert_ne!(s.cell(2, 3).unwrap().bgcolor(), s.cell(1, 3).unwrap().bgcolor());
+        assert!(s.contents_between(1, 22, 1, 76).starts_with(" .."));
+        assert!(s.contents_between(2, 22, 2, 76).starts_with(" sub/"));
+        assert_eq!(s.contents_between(1, 77, 1, 130).trim_end(), " sub  0 entries");
+        // Folders have no size (their slash says what they are); a file's
+        // size is right-aligned in five columns before its date.
+        let row = |r| s.contents_between(r, 22, r, 76);
+        assert!(row(2).starts_with(" sub/") && !row(2).contains("DIR"), "{}", row(2));
+        assert!(row(3).contains("     1  20"), "{}", row(3));
+
+        // Narrower than 125 columns, it's the list and the pane, half each.
+        let f = frame(&mut b, 124, 12);
+        assert_ne!(f.screen().contents_between(1, 20, 1, 21), "│");
+        assert_eq!(f.screen().contents_between(1, 62, 1, 63), "│");
+        assert!(f.screen().contents_between(1, 0, 1, 62).starts_with(" .."));
+
+        // Not without the pane, nor while finding (matches are from many
+        // folders), nor at the top of the file system.
+        b.preview = false;
+        assert!(frame(&mut b, 130, 12).screen().contents_between(1, 0, 1, 10).starts_with(" .."));
+        b.preview = true;
+        press(&mut b, "F");
+        assert!(b.parent_width().is_none());
+        // A hidden folder is listed in its parent's column, but not others.
+        fs::create_dir(dir.join(".secret")).unwrap();
+        b.find = None;
+        b.chdir(dir.join(".secret"), None);
+        let f = frame(&mut b, 130, 12);
+        let parent: Vec<String> = (1..=3).map(|r| f.screen().contents_between(r, 0, r, 21).trim_end().to_string()).collect();
+        assert_eq!(parent, [" .secret/", " Alpha/", " Zeta/"]);
+        assert_ne!(f.screen().cell(1, 3).unwrap().bgcolor(), f.screen().cell(2, 3).unwrap().bgcolor());
+        let mut root = Browser::new(Path::new("/"), false, Prefs::new(false).previewing(true)).unwrap();
+        root.set_options(crate::app::test_options());
+        root.resize(130, 12);
+        assert!(root.pane_area().is_some() && root.parent_width().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_previews_are_sorted_as_the_list_is() {
+        let dir = columns_fixture("columns-sort");
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true).sorted(Sort::Size)).unwrap();
+        b.set_options(crate::app::test_options());
+        b.select_name("Zeta");
+        let shown = |b: &mut Browser| -> Vec<String> {
+            let f = frame(b, 120, 12);
+            (2..=4).map(|r| f.screen().contents_between(r, 61, r, 120).trim_end().to_string()).collect()
+        };
+        assert_eq!(shown(&mut b), [" sub/", " two.txt", " one.txt"]);
+        // Reversed, smallest first; folders still first.
+        press(&mut b, "R");
+        assert_eq!(shown(&mut b), [" sub/", " one.txt", " two.txt"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicks_in_the_parent_folder_column() {
+        let dir = columns_fixture("columns-click");
+        let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        frame(&mut b, 130, 12);
+        let click = |column, row| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        // This folder, the divider and the bottom bar do nothing.
+        assert!(b.on_mouse(click(3, 2)).is_none());
+        assert!(b.on_mouse(click(21, 1)).is_none());
+        assert!(b.on_mouse(click(3, 11)).is_none());
+        // A folder opens, as in Finder.
+        assert!(b.on_mouse(click(3, 1)).is_some());
+        assert_eq!(b.dir, dir.join("Alpha"));
+        // A file goes up to the parent and selects it.
+        frame(&mut b, 130, 12);
+        b.on_mouse(click(3, 4));
+        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "b.txt"));
+        // The list is offset by the parent's column.
+        frame(&mut b, 130, 12);
+        b.on_mouse(click(25, 3));
+        assert_eq!(b.entries[b.sel].name, "Zeta");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn going_into_a_folder_keeps_the_list_for_the_parent_column() {
+        let dir = columns_fixture("columns-keep");
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.select_name("Zeta");
+        code(&mut b, KeyCode::Enter);
+        let (from, kept) = b.parent_list.as_ref().unwrap();
+        assert_eq!(from, &dir);
+        assert_eq!(kept.iter().map(Entry::label).collect::<Vec<_>>(), ["Alpha/", "Zeta/", "A.md", "b.txt", "c.rs"]);
+        // Going up, the new parent is read when it's shown; sorting rereads it.
+        code(&mut b, KeyCode::Left);
+        assert!(b.parent_list.is_none());
+        b.set_options(crate::app::test_options());
+        frame(&mut b, 130, 12);
+        assert_eq!(b.parent_list.as_ref().unwrap().0, dir.parent().unwrap());
+        press(&mut b, "R");
+        assert!(b.parent_list.is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

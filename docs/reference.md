@@ -191,6 +191,12 @@ it. Searching works through the file in pieces the same way.
   the background once the selection stops moving; the last few are kept, and F5
   rereads them. A preprocessor gets 5 seconds (`--no-preview-preprocess` skips
   it). Enter views the file from where the preview was scrolled to.
+- **Three columns:** in windows at least 125 columns wide, the preview pane
+  brings a column for the parent folder too, left of the list, like Finder's
+  column view: the parent folder, this folder, and the selected entry. A folder
+  is previewed as the list shows it, in the same order and colors. Clicking a
+  folder in the parent's column opens it; clicking a file goes up and selects
+  it. While finding, the parent's column is left out.
 - **The shell** (`#`) is `$SHELL`, or `cmd` on Windows, started in the current
   directory with `LYST_SHELL=1` set. Exiting it returns to the browser, which
   rereads the directory.

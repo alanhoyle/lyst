@@ -54,6 +54,9 @@ pub enum Loaded {
     Dir(String, Vec<Entry>),
     /// An image: its metadata table, the picture, and the file's size.
     Image(Box<Document>, crate::picture::Picture, String),
+    /// A comic book: its listing, its cover, and what the title says
+    /// after the name.
+    Cover(Box<Document>, crate::picture::Picture, String),
 }
 
 pub enum Content {
@@ -95,7 +98,11 @@ impl Preview {
             Loaded::Doc(doc, size) => {
                 let note = doc.note.clone();
                 let converted =
-                    doc.compressed.is_some() || doc.archive.is_some() || doc.table.is_some() || doc.filter.is_some();
+                    doc.compressed.is_some()
+                        || doc.archive.is_some()
+                        || doc.table.is_some()
+                        || doc.filter.is_some()
+                        || doc.converted.is_some();
                 let complete = converted && note.is_none();
                 let app = App::preview(*doc, opts.clone(), x, y, w, h);
                 let mut about = app.view_labels().join("  ");
@@ -109,6 +116,11 @@ impl Preview {
                 let used = picture.rows.len() + 1;
                 let (pw, ph) = picture.size;
                 let about = format!("{}  {pw} × {ph}  {size}", doc.table.as_ref().map_or("image", |(f, _)| f.label));
+                let table = (h > used + 1).then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
+                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Image(picture, table) }
+            }
+            Loaded::Cover(doc, picture, about) => {
+                let used = picture.rows.len() + 1;
                 let table = (h > used + 1).then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
                 Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Image(picture, table) }
             }
@@ -158,11 +170,29 @@ pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loa
     match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES)) {
         Ok(doc) => match picture {
             Some(p) => Loaded::Image(Box::new(doc), p, size),
-            None => Loaded::Doc(Box::new(doc), size),
+            None => match cover(&doc, (cols, rows)) {
+                Some((p, pages)) => {
+                    let label = doc.archive.as_ref().map_or("comic", |a| a.kind.label());
+                    let about = format!("{label} comic  {}  {size}", crate::data::plural(pages, "page", "pages"));
+                    Loaded::Cover(Box::new(doc), p, about)
+                }
+                None => Loaded::Doc(Box::new(doc), size),
+            },
         },
         Err(e) if e.kind() == io::ErrorKind::Interrupted => lines(size, vec!["Canceled".into()]),
         Err(e) => lines(size, vec![format!("Can't read it: {e}")]),
     }
+}
+
+/// A comic book's cover, fitted to a pane `cells` in size, and its page
+/// count, if `doc` is a comic book's listing.
+fn cover(doc: &Document, (cols, rows): (usize, usize)) -> Option<(crate::picture::Picture, usize)> {
+    let index = doc.archive.as_ref().filter(|i| crate::comic::is_comic(&doc.name, i))?.clone();
+    let pages = crate::comic::pages(&index).len();
+    let read = crate::preprocess::with_progress("Opening", &doc.name, move |cancel| crate::comic::cover(&index, cancel));
+    let bytes = read.ok()?.ok()??;
+    let decoded = crate::picture::decode_bytes(&bytes).ok()?;
+    Some((decoded.fit(cols, crate::picture::rows_for(rows)), pages))
 }
 
 /// The kind of data file `path` is, if lyst reads it whole to show it.

@@ -100,6 +100,15 @@ impl Data {
     }
 }
 
+/// What a document lyst converted to text was.
+#[derive(Clone, Debug)]
+pub struct Converted {
+    /// The format: "RTF".
+    pub from: &'static str,
+    /// Labeled details from the file: title, author, dates.
+    pub details: Vec<(&'static str, String)>,
+}
+
 /// An immutable view of a file's bytes plus an index of line start offsets.
 pub struct Document {
     pub name: String,
@@ -116,6 +125,9 @@ pub struct Document {
     /// Set when lyst decompressed this: how it was compressed, and its
     /// compressed size.
     pub compressed: Option<(crate::compress::Codec, u64)>,
+    /// Set when lyst converted this to text itself (an RTF document): from
+    /// what, and what the file says about itself, for the info page.
+    pub converted: Option<Converted>,
     path: Option<PathBuf>,
     data: Data,
     /// Where its lines start.
@@ -203,6 +215,7 @@ impl Document {
             data,
             index: LineIndex::new(),
             stamp: None,
+            converted: None,
         };
         d.index_start();
         let bytes = d.data.slice().unwrap_or_default();
@@ -222,6 +235,7 @@ impl Document {
             data: Data::Owned(bytes),
             index: LineIndex::new(),
             stamp: None,
+            converted: None,
         };
         d.index_start();
         d
@@ -284,7 +298,7 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None };
+        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None, converted: None };
         d.index_start();
         Ok(d)
     }

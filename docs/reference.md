@@ -7,7 +7,9 @@ press `h` in lyst; for options, run `lyst --help`.
 - [Table view](#table-view)
 - [Compressed files](#compressed-files)
 - [Archives](#archives)
+- [Comic books](#comic-books)
 - [Data files](#data-files)
+- [RTF documents](#rtf-documents)
 - [Images, audio and video](#images-audio-and-video)
 - [Input preprocessors](#input-preprocessors)
 - [Large files](#large-files)
@@ -73,20 +75,46 @@ their names. The codec shows in the status bar and on the `=` page.
 
 ## Archives
 
-Zip and tar archives, plain or compressed (`.tar.gz`, `.tar.bz2`, `.tar.xz`,
-`.tar.zst`), open as a listing like `unzip -l` or `tar -tvf`: a table of mode,
-owner, size, compressed size (zip), date and name, which can be sorted and
-filtered. Enter views a file, `X` returns to the listing, and an archive inside
+Zip, RAR and 7z archives, and tar archives, plain or compressed (`.tar.gz`,
+`.tar.bz2`, `.tar.xz`, `.tar.zst`), open as a listing like `unzip -l` or
+`tar -tvf`: a table of mode and owner (tar), size, compressed size (zip, RAR,
+7z), date and name, which can be sorted and filtered. Enter views a file, `X` returns to the listing, and an archive inside
 an archive opens as a listing too.
 
 - Only the file chosen is read: in place from a plain tar (instant, any size),
-  decompressed on its own from a zip, and from a `.tar.gz` by decompressing up
-  to it, at about 1 GB of contents a second.
-- Files over 1 GB inside a zip or `.tar.gz` aren't opened.
+  decompressed on its own from a zip, RAR or 7z (with the files before it in
+  a solid RAR or 7z), and from a `.tar.gz` by decompressing up to it, at about
+  1 GB of contents a second.
+- RAR archives of every version are read (RAR 1.3 to RAR 7), but not
+  encrypted files or archives split into volumes; 7z archives compressed with
+  LZMA, LZMA2, bzip2 and the usual filters, but not encrypted ones. A damaged
+  RAR lists what could be read, with a note.
+- Files over 1 GB inside a zip, RAR, 7z or `.tar.gz` aren't opened.
+- A picture (JPEG, PNG, GIF, WebP, TIFF, BMP, ICO) opens as one, as an image
+  file does. PgDn and PgUp (or Right and Left) show the next and
+  previous file without going back to the listing.
+- `]` and `[` show the next and previous file in the archive, whatever the
+  file: inside an archive they move through its files, not the files named
+  on the command line.
 - Other compressed tars are decompressed whole when opened.
 - Archives are recognized by their contents, not their names, and come before a
   preprocessor.
 - Slow listings and opens show progress, and Esc cancels.
+
+## Comic books
+
+Comic books are archives of page images: `.cbz` (zip), `.cbr` (RAR), `.cb7`
+(7z) and `.cbt` (tar). A file named so, or any archive holding a
+`ComicInfo.xml`, is one.
+
+- The listing's summary gives the number of pages and what `ComicInfo.xml`
+  says: series and issue number, title, date, publisher, creators, genre,
+  language and summary.
+- The preview pane shows the cover (the first page), with the listing under
+  it in a tall pane.
+- Enter on a page shows it; PgDn and PgUp turn the pages in reading order:
+  the images sorted by name with numbers taken as numbers (`page2` before
+  `page10`), leaving out what macOS adds (`__MACOSX`, `._` files).
 
 ## Data files
 
@@ -110,6 +138,22 @@ as it is, with a message.
   filtering. Reading stops after 256 MB of text (about a million short-read
   alignments), with a message. A damaged file shows the records before the
   damage. Region queries using an index aren't supported.
+
+## RTF documents
+
+RTF files (recognized by their contents, `{\rtf`) are shown as their text, as
+a word processor shows it: paragraphs as lines, tabs and table cells as tabs.
+lyst converts them itself, ahead of any preprocessor.
+
+- Characters are decoded from the document's code page, or its font's (so
+  Cyrillic, Greek, Japanese, Chinese and Korean text reads right), and from
+  `\u` escapes.
+- Font and style tables, pictures, embedded objects, headers and footers,
+  footnotes and comments are left out.
+- The `=` page shows the title, subject, author, company, keywords, comment
+  and dates from the document's information.
+- A damaged file shows the text up to the damage; up to 256 MB of text is
+  shown.
 
 ## Images, audio and video
 
@@ -221,7 +265,8 @@ it. Searching works through the file in pieces the same way.
 | What                                      | Limit                  | Past it                           |
 | ----------------------------------------- | ---------------------- | --------------------------------- |
 | Compressed file, except bgzip text        | 1 GB decompressed      | the first 1 GB, with a message    |
-| File inside a zip or `.tar.gz`            | 1 GB                   | not opened                        |
+| File inside a zip, RAR, 7z or `.tar.gz`   | 1 GB                   | not opened                        |
+| RTF document                              | 256 MB of text         | the start, with a message         |
 | BAM or BCF                                | 256 MB of text         | the first records, with a message |
 | Data file converted to a table            | 256 MB of text         | the first rows, with a message    |
 | Filter                                    | 1 GB of matching lines | refused: filter more narrowly     |

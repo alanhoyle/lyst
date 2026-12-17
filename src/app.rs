@@ -67,19 +67,22 @@ DISPLAY
 ARCHIVES, DATA AND COMPRESSED FILES
   gzip, bgzip, bzip2, xz and zstd files are decompressed (the first 1 GB;
   bgzip text, as tabix and bcftools use, is read in blocks, any size).
-  zip and tar archives (also .tar.gz, .tar.bz2, .tar.xz, .tar.zst) list
-  their contents; spreadsheets (xlsx, xls, xlsb, ods) their sheets; .npz
+  zip, tar (also .tar.gz, .tar.bz2, .tar.xz, .tar.zst), RAR and 7z
+  archives list their contents, and comic books (.cbz, .cbr, .cb7, .cbt)
+  their pages and details; spreadsheets (xlsx, xls, xlsb, ods) their sheets; .npz
   files their arrays; .RData files and R lists their objects. A single
   sheet, array or R object is a table. BAM and BCF show as SAM and VCF;
   images, audio and video as a table of their metadata (EXIF, tags).
   Up / Down, PgUp / PgDn    select an entry in the listing
   Enter or double-click     view it (an archive inside opens as a listing)
+  PgDn / PgUp on a picture  the next or previous file (a comic's page)
   X or Esc                  back to the listing
 
 MARKS AND FILES
   m <letter>                set a mark at the top line
   ' <letter>                jump to a mark
-  [ / ]                     previous / next file
+  [ / ]                     previous / next file (inside an archive,
+                            the previous / next file in it)
   O                         open this file in its default application
   W                         open this file in the default web browser
   V                         edit this file in $VISUAL or $EDITOR, then reload
@@ -289,7 +292,40 @@ fn special(
     if note.is_some() {
         return Ok(None);
     }
+    if let Some(d) = rtf_document(name, origin)? {
+        return Ok(Some(d));
+    }
     decompressed(name, origin, path, note)
+}
+
+/// An RTF document's text, converted by lyst. None if it isn't RTF.
+fn rtf_document(name: &str, origin: &crate::archive::Origin) -> io::Result<Option<Document>> {
+    let head = origin.reader().map(|mut r| crate::data::read_up_to(&mut r, 8)).unwrap_or_default();
+    if !crate::rtf::is_rtf(&head) {
+        return Ok(None);
+    }
+    let o = origin.clone();
+    let converted = crate::preprocess::with_progress("Converting", name, move |cancel| {
+        let max = crate::job::limits().text;
+        let mut bytes = Vec::new();
+        let mut r = crate::archive::Cancelable { inner: o.reader()?, cancel };
+        // RTF is seldom more text than markup; read enough for the most text shown.
+        r.by_ref().take(max as u64 * 4).read_to_end(&mut bytes)?;
+        let cut = (bytes.len() as u64) < o.len();
+        io::Result::Ok((crate::rtf::convert(&bytes, max), cut))
+    })?;
+    let (rtf, cut) = match converted {
+        Ok(c) => c,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let full = rtf.text.len() >= crate::job::limits().text;
+    let mut d = Document::from_bytes(name, rtf.text.into_bytes());
+    d.converted = Some(crate::doc::Converted { from: "RTF", details: rtf.info });
+    if cut || full {
+        d.note = Some(format!("Showing the first {} of the document's text", crate::compress::size(d.len() as u64)));
+    }
+    Ok(Some(d))
 }
 
 /// A compressed file's contents: a table or listing if it holds a data
@@ -406,8 +442,14 @@ fn archive_listing(name: &str, origin: &crate::archive::Origin, note: &mut Optio
         }
     }
     let Some(kind) = crate::archive::detect(origin) else { return Ok(None) };
-    let o = origin.clone();
-    let listed = crate::preprocess::with_progress("Listing", name, move |cancel| crate::archive::listing(&o, kind, cancel))?;
+    let (o, n) = (origin.clone(), name.to_string());
+    let listed = crate::preprocess::with_progress("Listing", name, move |cancel| {
+        let (mut text, mut index) = crate::archive::listing(&o, kind, cancel)?;
+        if crate::comic::is_comic(&n, &index) {
+            crate::comic::annotate(&mut text, &mut index, cancel);
+        }
+        io::Result::Ok((text, index))
+    })?;
     match listed {
         Ok((bytes, index)) => {
             let mut d = Document::from_bytes(name, bytes);
@@ -417,6 +459,12 @@ fn archive_listing(name: &str, origin: &crate::archive::Origin, note: &mut Optio
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
         Err(_) => Ok(None),
     }
+}
+
+/// Whether the bytes at `origin` are an image lyst shows as a picture.
+fn is_image(origin: &crate::archive::Origin) -> bool {
+    use crate::data::{Kind, media::What};
+    matches!(crate::data::detect(origin), Some(Kind::Media(m)) if m.what == What::Image)
 }
 
 /// Whether a file taken out of an archive might be an archive or data file
@@ -549,6 +597,9 @@ struct View {
     derived: Option<Box<Derived>>,
     /// The selected line of an archive listing, which Enter opens.
     row: Option<usize>,
+    /// For a file opened from an archive: its place among the archive's
+    /// entries, for turning to the next page.
+    entry: Option<usize>,
     /// An image file's picture, shown in place of its metadata table.
     image: Option<Box<Image>>,
     /// Whether this file was checked for a picture.
@@ -819,6 +870,9 @@ impl App {
         if let Some(f) = &self.doc.filter {
             labels.push(f.as_str());
         }
+        if let Some(c) = &self.doc.converted {
+            labels.push(c.from);
+        }
         if self.view.hex {
             labels.push("HEX");
         } else if let Some(t) = &self.view.table {
@@ -854,6 +908,26 @@ impl App {
             }
             Ok(Err(e)) => self.flash(format!("Can't show the picture: {e}")),
             Err(e) => self.flash(format!("Not showing the picture: {e}")),
+        }
+    }
+
+    /// The picture of an image taken from an archive, decoded.
+    fn picture_from(&mut self, name: &str, origin: crate::archive::Origin) -> Option<Box<Image>> {
+        let decoded = crate::preprocess::with_progress("Decoding", name, move |_| {
+            let mut bytes = Vec::new();
+            origin.reader().and_then(|mut r| r.read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+            crate::picture::decode_bytes(&bytes)
+        });
+        match decoded {
+            Ok(Ok(decoded)) => {
+                crate::picture::graphics();
+                Some(Box::new(Image { decoded, fitted: None, on: true, graphic: None, sent: None }))
+            }
+            Ok(Err(e)) => {
+                self.flash(format!("Can't show the picture: {e}"));
+                None
+            }
+            Err(_) => None,
         }
     }
 
@@ -1329,6 +1403,12 @@ impl App {
         if let Some(f) = &doc.filter {
             row("Preprocessor", format!("{f} ({} bytes of output)", doc.len()));
         }
+        if let Some(c) = &doc.converted {
+            row("Converted", format!("from {} to text by lyst ({} bytes of text)", c.from, doc.len()));
+            for (label, value) in &c.details {
+                row(label, value.clone());
+            }
+        }
         if let Some((codec, packed)) = doc.compressed {
             let size = crate::compress::size;
             if let Some(g) = doc.bgzf() {
@@ -1741,6 +1821,7 @@ impl App {
         use crate::archive::{Contents, Origin};
         let (Some(index), Some(row)) = (self.archive_index(), self.view.row) else { return };
         let Some(entry) = index.entry_at(self.orig_line(row)) else { return };
+        let place = index.entries.iter().position(|x| std::ptr::eq(x, entry));
         let entry = match index.resolve(entry) {
             Ok(e) => e.clone(),
             Err(m) => return self.error(m),
@@ -1754,9 +1835,12 @@ impl App {
         let (idx, e) = (index.clone(), entry.clone());
         let opened = crate::preprocess::with_progress("Opening", &entry.name, move |c| crate::archive::open(&idx, &e, c));
         let mut note = None;
+        // Where the file's bytes are, to show it as a picture if it's an image.
+        let mut source = None;
         let doc = opened.and_then(|r| r).and_then(|contents| match contents {
             Contents::Bytes(b) if index.kind.noun() == "archive" && might_contain(&b) => {
                 let origin = Origin::Bytes(b.into());
+                source = Some(origin.clone());
                 let found = special(&name, &origin, None, &mut note)?;
                 Ok(found.unwrap_or_else(|| {
                     let Origin::Bytes(b) = origin else { unreachable!() };
@@ -1766,6 +1850,7 @@ impl App {
             Contents::Bytes(b) => Ok(Document::from_bytes(name.clone(), b)),
             Contents::Range { path, start, len } => {
                 let origin = Origin::File { path: path.clone(), start, len };
+                source = Some(origin.clone());
                 match special(&name, &origin, None, &mut note)? {
                     Some(d) => Ok(d),
                     None => Document::open_range(name.clone(), &path, start, len),
@@ -1779,7 +1864,14 @@ impl App {
             Err(e) => return self.error(format!("{}: {e}", entry.name)),
         };
         doc.note = note.or(doc.note);
-        let view = View::new(&doc, &self.opts);
+        let mut view = View::new(&doc, &self.opts);
+        view.entry = place;
+        if self.chrome
+            && let Some(origin) = source.filter(is_image)
+        {
+            view.image_tried = true;
+            view.image = self.picture_from(&entry.name, origin);
+        }
         let outer = (std::mem::replace(&mut self.doc, doc), std::mem::replace(&mut self.view, view));
         self.stack.push(outer);
         self.invalidate_layout();
@@ -1789,6 +1881,54 @@ impl App {
             self.flash(format!("{} · X returns to the {noun}", entry.name));
         }
         self.show_note();
+    }
+
+    /// The files to turn through from one opened from an archive: a comic
+    /// book's pages in reading order, or else the files as listed.
+    fn page_order(&self) -> Vec<usize> {
+        let Some(index) = self.stack.last().and_then(|(d, _)| d.archive.as_ref()) else { return Vec::new() };
+        let outer = &self.stack.last().unwrap().0.name;
+        let place = |e: &crate::archive::Entry| index.entries.iter().position(|x| std::ptr::eq(x, e));
+        if crate::comic::is_comic(outer, index) {
+            crate::comic::pages(index).into_iter().filter_map(place).collect()
+        } else {
+            (0..index.entries.len()).filter(|&i| !index.entries[i].is_dir).collect()
+        }
+    }
+
+    /// `]` or `[` on a file taken from an archive, or PgDn or PgUp on a
+    /// picture taken from one: shows the next or previous file (`step` 1 or
+    /// -1). False when not on a file from an archive.
+    fn turn_page(&mut self, step: isize) -> bool {
+        if self.stack.is_empty() {
+            return false;
+        }
+        let Some(cur) = self.view.entry else { return false };
+        let order = self.page_order();
+        let at = order.iter().position(|&i| i == cur);
+        let Some(&target) = at.and_then(|a| a.checked_add_signed(step)).and_then(|t| order.get(t)) else {
+            let what = match self.stack.last() {
+                Some((d, _)) if d.archive.as_ref().is_some_and(|i| crate::comic::is_comic(&d.name, i)) => "page",
+                _ => "file",
+            };
+            self.flash(format!("This is the {} {what}", if step > 0 { "last" } else { "first" }));
+            return true;
+        };
+        // Back to the listing, onto the row of the page wanted, and open it.
+        let Some(index) = self.stack.last().and_then(|(d, _)| d.archive.clone()) else { return false };
+        self.leave_member();
+        let rows = self.doc.line_count();
+        let wanted = &index.entries[target];
+        let row = (0..rows).find(|&r| index.entry_at(self.orig_line(r)).is_some_and(|e| std::ptr::eq(e, wanted)));
+        match row {
+            Some(r) => {
+                self.view.row = Some(r);
+                self.show_row();
+                self.open_entry();
+            }
+            None => self.flash(format!("{} isn't in the listing as it's shown", wanted.name)),
+        }
+        true
     }
 
     /// X or Esc inside an archive: back to the listing, as it was left.
@@ -2120,6 +2260,16 @@ impl App {
         if matches!(k.code, KeyCode::Esc | KeyCode::Char('x' | 'X')) && self.leave_member() {
             return;
         }
+        let turn = match k.code {
+            KeyCode::Char(']') => 1,
+            KeyCode::Char('[') => -1,
+            KeyCode::PageDown | KeyCode::Char(' ') | KeyCode::Right if !ctrl && self.picture_on() => 1,
+            KeyCode::PageUp | KeyCode::Char('b') | KeyCode::Left if !ctrl && self.picture_on() => -1,
+            _ => 0,
+        };
+        if turn != 0 && self.turn_page(turn) {
+            return;
+        }
         if ctrl {
             match k.code {
                 KeyCode::Char('c') => {
@@ -2342,8 +2492,8 @@ impl App {
         if matches!(self.slots[self.cur].source, Source::Stdin) {
             return self.error("Can't follow standard input");
         }
-        if self.doc.filter.is_some() {
-            return self.error("Can't follow preprocessed input");
+        if self.doc.filter.is_some() || self.doc.converted.is_some() {
+            return self.error("Can't follow preprocessed or converted input");
         }
         if self.doc.compressed.is_some() {
             return self.error("Can't follow a compressed file");
@@ -2797,6 +2947,9 @@ impl App {
         if let Some(f) = &self.doc.filter {
             flags.insert(0, f);
         }
+        if let Some(c) = &self.doc.converted {
+            flags.insert(0, c.from);
+        }
         if let Some((codec, _)) = self.doc.compressed {
             flags.insert(0, codec.label());
         }
@@ -2891,6 +3044,9 @@ impl App {
                 self.theme.hint,
                 " Up/Down Preview  A-Z Jump to a name  Enter Keep  Esc Cancel",
             ),
+            None if self.picture_on() && !self.stack.is_empty() => {
+                p.text(self.theme.hint, " h Help  I Details  PgUp/PgDn or [ ] Previous/next  X Back to the list")
+            }
             None if self.picture_on() => p.text(
                 self.theme.hint,
                 if self.slots.len() > 1 {
@@ -3458,6 +3614,80 @@ mod tests {
         let mut a = App::new(vec![src], 0, doc, opts());
         a.resize(100, 20);
         a
+    }
+
+    #[test]
+    fn a_comic_book_s_pages_show_as_pictures_and_turn() {
+        for ext in ["cbr", "cbt"] {
+            let path = crate::comic::tests::sample("turn", ext);
+            let mut a = archive_app(&path);
+            let index = a.archive_index().unwrap();
+            let row = (0..a.doc.line_count()).find(|&r| index.entry_at(r).is_some_and(|e| e.name == "p1.jpg")).unwrap();
+            a.view.row = Some(row);
+            a.on_key(code(KeyCode::Enter));
+            assert!(a.picture_on() && a.doc.name.ends_with("/p1.jpg"), "{ext}: {}", a.doc.name);
+            a.message = None;
+            assert!(screen(&mut a).last().unwrap().contains("PgUp/PgDn or [ ] Previous/next"));
+            // In reading order, not the archive's: p1, p2, p10.
+            a.on_key(code(KeyCode::PageDown));
+            assert!(a.picture_on() && a.doc.name.ends_with("/p2.jpg"), "{}", a.doc.name);
+            a.on_key(key(' '));
+            assert!(a.doc.name.ends_with("/p10.jpg"), "{}", a.doc.name);
+            a.on_key(code(KeyCode::Right));
+            assert!(a.doc.name.ends_with("/p10.jpg"));
+            assert!(a.message.as_ref().is_some_and(|(m, _)| m == "This is the last page"));
+            a.on_key(code(KeyCode::PageUp));
+            assert!(a.doc.name.ends_with("/p2.jpg"));
+            // Its details instead of the picture: PgDn scrolls them, and
+            // ] and [ still turn.
+            a.on_key(key('I'));
+            a.on_key(code(KeyCode::PageDown));
+            assert!(a.doc.name.ends_with("/p2.jpg"));
+            a.on_key(key(']'));
+            assert!(a.doc.name.ends_with("/p10.jpg"), "{}", a.doc.name);
+            a.on_key(key('['));
+            assert!(a.doc.name.ends_with("/p2.jpg"), "{}", a.doc.name);
+            a.on_key(key('x'));
+            assert!(a.doc.archive.is_some() && !a.quit);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn brackets_move_through_the_files_in_an_archive() {
+        let mut a = archive_app(std::path::Path::new("samples/project.zip"));
+        for _ in 0..3 {
+            a.on_key(code(KeyCode::Down));
+        }
+        a.on_key(code(KeyCode::Enter));
+        assert!(a.doc.name.ends_with("project/README.md"), "{}", a.doc.name);
+        // The next file in the archive, past its directories; not the next
+        // file named on the command line.
+        a.on_key(key(']'));
+        assert!(a.doc.name.ends_with("project/data/people.csv"), "{}", a.doc.name);
+        a.on_key(key('['));
+        assert!(a.doc.name.ends_with("project/README.md"), "{}", a.doc.name);
+        a.on_key(key('['));
+        assert!(a.doc.name.ends_with("project/README.md"));
+        assert!(a.message.as_ref().is_some_and(|(m, _)| m == "This is the first file"), "{:?}", a.message);
+        a.on_key(key('x'));
+        assert!(a.doc.archive.is_some() && !a.quit);
+    }
+
+    #[test]
+    fn rtf_documents_show_as_their_text() {
+        let path = std::env::temp_dir().join(format!("lyst-rtf-{}.rtf", std::process::id()));
+        let rtf = r"{\rtf1\ansi{\fonttbl{\f0 Times;}}{\info{\title Notes}{\author Ann}}\f0 First {\b line}\par Second\tab cell\par}";
+        std::fs::write(&path, rtf).unwrap();
+        let mut a = archive_app(&path);
+        assert_eq!(&*a.doc.all(), b"First line\nSecond\tcell\n");
+        assert_eq!(a.view_labels(), ["RTF"]);
+        let info = a.info_lines().join("\n");
+        assert!(info.contains("  Converted     from RTF to text by lyst (23 bytes of text)"), "{info}");
+        assert!(info.contains("  Title         Notes\n  Author        Ann"), "{info}");
+        a.on_key(key('T'));
+        assert!(a.message.as_ref().is_some_and(|(m, _)| m.contains("converted")), "{:?}", a.message);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

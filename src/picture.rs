@@ -57,7 +57,16 @@ pub struct Decoded {
 
 /// Decodes the image at `path`.
 pub fn decode(path: &Path) -> Result<Decoded, String> {
-    let mut reader = ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
+    decode_from(ImageReader::open(path).map_err(|e| e.to_string())?)
+}
+
+/// Decodes an image held in memory: one taken from an archive.
+pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded, String> {
+    decode_from(ImageReader::new(std::io::Cursor::new(bytes)))
+}
+
+fn decode_from<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) -> Result<Decoded, String> {
+    let mut reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);

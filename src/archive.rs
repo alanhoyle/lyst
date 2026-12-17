@@ -1,11 +1,13 @@
-//! Zip and tar (plain or gzipped) archives: a table of contents shown in
-//! place of the archive's bytes, and the files inside opened one at a time.
+//! Zip, tar (plain or gzipped), RAR and 7z archives: a table of contents
+//! shown in place of the archive's bytes, and the files inside opened one
+//! at a time.
 //!
-//! Listing reads zip's central directory, or tar's headers with the
-//! contents skipped. Opening a file reads just that file: from a plain tar
-//! it's a byte range of the archive (memory-mapped, any size); from a zip
-//! it's decompressed on its own; from a tar.gz everything before it has to
-//! be decompressed too, since gzip can't be read from the middle.
+//! Listing reads zip's central directory, tar's headers with the contents
+//! skipped, or RAR's and 7z's headers. Opening a file reads just that file:
+//! from a plain tar it's a byte range of the archive (memory-mapped, any
+//! size); from a zip, RAR or 7z it's decompressed on its own (with what
+//! comes before it, in a solid RAR or 7z); from a tar.gz everything before
+//! it has to be decompressed too, since gzip can't be read from the middle.
 //!
 //! A listing is tab-separated text: `#` summary lines, a header row, then
 //! one row per entry with the name last, so table view can show it in full.
@@ -25,6 +27,8 @@ pub enum Kind {
     Zip,
     Tar,
     TarGz,
+    Rar,
+    SevenZ,
     /// A data file's parts: sheets, arrays, R objects (see `data`).
     Data(crate::data::Kind),
 }
@@ -36,6 +40,8 @@ impl Kind {
             Kind::Zip => "zip",
             Kind::Tar => "tar",
             Kind::TarGz => "tar.gz",
+            Kind::Rar => "RAR",
+            Kind::SevenZ => "7z",
             Kind::Data(D::Book(b)) => b.label(),
             Kind::Data(D::Npy) => "npy",
             Kind::Data(D::Npz) => "npz",
@@ -98,6 +104,14 @@ impl Origin {
             Origin::Bytes(b) => Box::new(Cursor::new(&b[..])),
         })
     }
+
+    /// A reader that owns what it reads, for readers that keep it.
+    fn owned_reader(&self) -> io::Result<Box<dyn ReadSeek>> {
+        Ok(match self {
+            Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(File::open(path)?, *start, *len)?)),
+            Origin::Bytes(b) => Box::new(Cursor::new(b.clone())),
+        })
+    }
 }
 
 /// Part of a file, read and seeked as if it were the whole file.
@@ -146,6 +160,11 @@ pub fn detect(origin: &Origin) -> Option<Kind> {
         Some(Kind::Zip)
     } else if is_tar(&head) {
         Some(Kind::Tar)
+    } else if head.starts_with(b"Rar!\x1a\x07") || head.starts_with(b"RE~^") {
+        // RAR 1.5 to 4 and 5 or later; RAR 1.3 and 1.4.
+        Some(Kind::Rar)
+    } else if head.starts_with(&[b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c]) {
+        Some(Kind::SevenZ)
     } else if head.starts_with(&[0x1f, 0x8b]) {
         // Only a tar inside counts; other .gz files go to the preprocessor.
         r.seek(SeekFrom::Start(0)).ok()?;
@@ -257,6 +276,8 @@ pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(
             let gz = flate2::read::MultiGzDecoder::new(reader);
             tar::Archive::new(gz).entries().and_then(|es| list_tar(es, false, &mut out))
         }
+        Kind::Rar => list_rar(origin, cancel, &mut out),
+        Kind::SevenZ => list_7z(reader, &mut out),
         Kind::Data(_) => return Err(io::Error::other("not an archive")),
     };
     if cancel.load(Relaxed) {
@@ -321,6 +342,17 @@ fn open_member(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Cont
             let size = f.size();
             read_limited(&mut f, size)?
         }
+        (Kind::Rar, _) => {
+            limit(e.size)?;
+            let archive = rar_archive(origin, cancel)?;
+            let read = with_rar_cancel(cancel, |o| archive.read_member_at_with_options(e.seq, o.with_max_member_output_bytes(MAX_IN_MEMORY)));
+            read.map_err(rar_error)?.ok_or_else(|| io::Error::other(format!("{} has no contents to show", e.name)))?
+        }
+        (Kind::SevenZ, _) => {
+            limit(e.size)?;
+            let mut archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::from_raw(&[])).map_err(sevenz_error)?;
+            archive.read_file(&e.name).map_err(sevenz_error)?
+        }
         (Kind::Data(_), _) => unreachable!(),
     };
     Ok(Contents::Bytes(bytes))
@@ -340,22 +372,23 @@ fn nth_tar_entry<R: Read>(entries: tar::Entries<'_, R>, e: &Entry) -> io::Result
 
 /// Reads a file decompressed into memory, refusing one over MAX_IN_MEMORY.
 fn read_limited(r: &mut impl Read, size: u64) -> io::Result<Vec<u8>> {
-    let too_big = || {
-        io::Error::other(format!(
-            "too large to open from a compressed archive ({}; the limit is {})",
-            crate::browser::human_size(size),
-            crate::browser::human_size(MAX_IN_MEMORY)
-        ))
-    };
-    if size > MAX_IN_MEMORY {
-        return Err(too_big());
-    }
+    limit(size)?;
     let mut v = Vec::with_capacity(size as usize);
     r.take(MAX_IN_MEMORY + 1).read_to_end(&mut v)?;
-    if v.len() as u64 > MAX_IN_MEMORY {
-        return Err(too_big());
-    }
+    limit(v.len() as u64)?;
     Ok(v)
+}
+
+/// Refuses a file over MAX_IN_MEMORY, to be decompressed into memory.
+fn limit(size: u64) -> io::Result<()> {
+    if size <= MAX_IN_MEMORY {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "too large to open from a compressed archive ({}; the limit is {})",
+        crate::browser::human_size(size),
+        crate::browser::human_size(MAX_IN_MEMORY)
+    )))
 }
 
 /// Rows and entries collected so far, and totals for the summary.
@@ -412,7 +445,7 @@ impl Listing {
             size(self.bytes)
         );
         match (kind, self.packed) {
-            (Kind::Zip, Some(p)) => summary += &format!(" ({} compressed)", size(p)),
+            (Kind::Zip | Kind::Rar | Kind::SevenZ, Some(p)) => summary += &format!(" ({} compressed)", size(p)),
             (Kind::TarGz, _) => summary += &format!(" ({} compressed)", size(archive_len)),
             _ => {}
         }
@@ -474,6 +507,111 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
         zip::result::ZipError::Io(e) => e,
         e => io::Error::new(io::ErrorKind::InvalidData, e),
     }
+}
+
+/// A RAR archive, its headers read.
+fn rar_archive(origin: &Origin, cancel: &AtomicBool) -> io::Result<rars::Archive> {
+    let source = origin.owned_reader()?;
+    with_rar_cancel(cancel, |o| rars::ArchiveReader::read_reader_with_options(source, o)).map_err(rar_error)
+}
+
+/// Runs `f` with RAR read options that stop it once `cancel` is set, and
+/// that decode on this thread alone.
+fn with_rar_cancel<T>(cancel: &AtomicBool, f: impl FnOnce(rars::ArchiveReadOptions<'_>) -> rars::Result<T>) -> rars::Result<T> {
+    let token = rars::ReadCancellation::new();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        // The reader takes its own token: this passes `cancel` on to it.
+        s.spawn(|| {
+            while !done.load(Relaxed) {
+                if cancel.load(Relaxed) {
+                    token.cancel();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let result = f(rars::ArchiveReadOptions::new().with_cancellation(&token).with_threads(0).with_rar50_decode_workers(0));
+        done.store(true, Relaxed);
+        result
+    })
+}
+
+/// A RAR reading error. A cancel shows as `cancel` being set, which the
+/// callers check.
+fn rar_error(e: rars::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+}
+
+fn list_rar(origin: &Origin, cancel: &AtomicBool, out: &mut Listing) -> io::Result<()> {
+    out.header = "Size\tCompressed\tModified\tName";
+    out.packed = Some(0);
+    let archive = rar_archive(origin, cancel)?;
+    let mut encrypted = 0;
+    for (seq, m) in archive.members().enumerate() {
+        if out.full() {
+            break;
+        }
+        let meta = &m.meta;
+        let name = meta.name_lossy();
+        let modified = meta.modification_time().map(|t| local_time(t.unix_seconds())).unwrap_or_default();
+        if !meta.is_directory {
+            *out.packed.get_or_insert(0) += meta.packed_size;
+        }
+        encrypted += usize::from(meta.is_encrypted);
+        let (size, packed) = (meta.unpacked_size.to_string(), meta.packed_size.to_string());
+        let entry = Entry { name: name.clone(), size: meta.unpacked_size, is_dir: meta.is_directory, link: None, hard: false, seq, offset: None };
+        out.row(&[size.as_bytes(), packed.as_bytes(), modified.as_bytes(), name.as_bytes()], entry);
+    }
+    if encrypted > 0 {
+        out.notes.push(format!("{} encrypted (lyst can't open those)", crate::data::plural(encrypted, "file is", "files are")));
+    }
+    let damaged = archive.truncation().is_some() || !archive.header_damage().is_empty();
+    if damaged && out.entries.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the archive is cut short or damaged"));
+    }
+    if damaged {
+        out.notes.push("The archive is cut short or damaged: listing what could be read".into());
+    }
+    Ok(())
+}
+
+fn sevenz_error(e: sevenz_rust2::Error) -> io::Error {
+    match e {
+        sevenz_rust2::Error::Io(e, _) => e,
+        e => io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
+    }
+}
+
+fn list_7z<R: Read + Seek>(reader: R, out: &mut Listing) -> io::Result<()> {
+    out.header = "Size\tCompressed\tModified\tName";
+    out.packed = Some(0);
+    let archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::from_raw(&[])).map_err(sevenz_error)?;
+    for (seq, f) in archive.archive().files.iter().enumerate() {
+        if out.full() {
+            break;
+        }
+        let modified = if f.has_last_modified_date {
+            let t: std::time::SystemTime = f.last_modified_date.into();
+            t.duration_since(std::time::UNIX_EPOCH).map(|d| local_time(d.as_secs() as i64)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if !f.is_directory {
+            *out.packed.get_or_insert(0) += f.compressed_size;
+        }
+        let (size, packed) = (f.size.to_string(), f.compressed_size.to_string());
+        let entry = Entry { name: f.name.clone(), size: f.size, is_dir: f.is_directory, link: None, hard: false, seq, offset: None };
+        out.row(&[size.as_bytes(), packed.as_bytes(), modified.as_bytes(), f.name.as_bytes()], entry);
+    }
+    Ok(())
+}
+
+/// Seconds since 1970 as a local date and time, as listings show them.
+fn local_time(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// `seekable`: the contents can be read later at their offset.
@@ -801,5 +939,76 @@ mod tests {
         assert_eq!(normalize("./a//b/../c/"), "a/c");
         assert_eq!(normalize("/etc/x"), "etc/x");
         assert_eq!(normalize("../../x"), "x");
+    }
+
+    /// A RAR archive of a folder and two files, in `version`'s format.
+    fn rar(version: rars::ArchiveVersion, solid: bool) -> Vec<u8> {
+        let mut b = rars::Builder::new(version).solid(solid);
+        b.add_directory(b"pages".to_vec(), None, None).unwrap();
+        b.add_bytes(b"pages/one.txt".to_vec(), b"first page\n".repeat(50), None, None).unwrap();
+        b.add_bytes(b"pages/two.txt".to_vec(), b"second\n".to_vec(), None, None).unwrap();
+        b.to_bytes().unwrap()
+    }
+
+    /// The listing line that ends with `name`.
+    fn line_of(text: &str, name: &str) -> usize {
+        text.lines().position(|l| l.ends_with(name)).unwrap_or_else(|| panic!("no {name} in {text}"))
+    }
+
+    #[test]
+    fn rar_archives_list_and_open_their_files() {
+        use rars::ArchiveVersion as V;
+        for (version, solid) in [(V::Rar15, false), (V::Rar29, false), (V::Rar29, true), (V::Rar50, false), (V::Rar50, true)] {
+            let path = temp(&format!("t-{version}-{solid}.rar"));
+            std::fs::write(&path, rar(version, solid)).unwrap();
+            let (kind, text, index) = list(&path);
+            assert_eq!(kind, Some(Kind::Rar), "{version}");
+            assert!(text.starts_with("# RAR archive: 2 files, 1 directory, 557 bytes of contents ("), "{version}: {text}");
+            assert!(text.contains("Size\tCompressed\tModified\tName\n"), "{text}");
+            let index = index.unwrap();
+            // The second file of a solid archive needs the first decoded too.
+            assert_eq!(read(&index, line_of(&text, "pages/two.txt")).unwrap(), b"second\n", "{version} {solid}");
+            assert_eq!(read(&index, line_of(&text, "pages/one.txt")).unwrap(), b"first page\n".repeat(50));
+            assert!(read(&index, line_of(&text, "pages")).is_err());
+        }
+        // In memory, as taken out of another archive.
+        let origin = Origin::Bytes(rar(V::Rar50, false).into());
+        assert_eq!(detect(&origin), Some(Kind::Rar));
+        let (text, index) = listing(&origin, Kind::Rar, &no()).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert_eq!(read(&index, line_of(&text, "pages/two.txt")).unwrap(), b"second\n");
+        // A canceled read stops.
+        let cancel = AtomicBool::new(true);
+        assert!(listing(&origin, Kind::Rar, &cancel).is_err());
+    }
+
+    #[test]
+    fn a_damaged_rar_is_an_error() {
+        let mut bytes = rar(rars::ArchiveVersion::Rar50, false);
+        bytes.truncate(40);
+        let path = temp("damaged.rar");
+        std::fs::write(&path, bytes).unwrap();
+        let origin = Origin::file(&path).unwrap();
+        assert_eq!(detect(&origin), Some(Kind::Rar));
+        let r = listing(&origin, Kind::Rar, &no());
+        assert!(r.is_err(), "{:?}", r.map(|(t, _)| String::from_utf8(t).unwrap()));
+    }
+
+    #[test]
+    fn sevenz_archives_list_and_open_their_files() {
+        let dir = temp("7z-src");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::write(dir.join("pages/one.txt"), b"first page\n".repeat(50)).unwrap();
+        std::fs::write(dir.join("pages/two.txt"), b"second\n").unwrap();
+        let path = temp("t.7z");
+        sevenz_rust2::compress_to_path(&dir, &path).unwrap();
+        let (kind, text, index) = list(&path);
+        assert_eq!(kind, Some(Kind::SevenZ));
+        assert!(text.starts_with("# 7z archive: 2 files, 1 directory, 557 bytes of contents ("), "{text}");
+        let index = index.unwrap();
+        assert_eq!(read(&index, line_of(&text, "pages/two.txt")).unwrap(), b"second\n");
+        assert_eq!(read(&index, line_of(&text, "pages/one.txt")).unwrap(), b"first page\n".repeat(50));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

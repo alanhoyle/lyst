@@ -55,7 +55,7 @@ The keys to start with:
 | `F` or `/`               | find (`A` or `n` again)                  |
 | `&`                      | show only lines matching a pattern       |
 | `←`/`→`, then `<` or `>` | in a table: pick a column and sort by it |
-| `h`                      | every key                                |
+| `h`                      | show help keys                           |
 | `X` or Esc               | back; `Q` quits                          |
 
 The [samples](samples/README.md) folder in this repository has small files in
@@ -76,8 +76,10 @@ lyst samples/project.tar.gz   # an archive: Enter views a file, X returns
   PAF, with aligned columns, a pinned header, sorting and filtering
 - **Compressed files:** gzip, bgzip, bzip2, xz and zstd, shown as what they
   hold: a `.vcf.gz` opens as a table
-- **Archives:** zip and tar (also `.tar.gz` and the like) list their contents;
-  Enter views a file inside
+- **Archives:** zip, tar (also `.tar.gz` and the like), RAR and 7z list their
+  contents; Enter views a file inside. Comic books (`.cbz`, `.cbr`, `.cb7`,
+  `.cbt`) preview as their cover, and their pages turn with PgDn
+- **Documents:** RTF, shown as its text
 - **Data files:** spreadsheets (xlsx, xls, xlsb, ods), BAM and BCF (as SAM and
   VCF), NumPy `.npy`/`.npz`, and R `.rds`/`.RData`, as tables
 - **Images, audio and video:** pictures drawn in the terminal (full resolution
@@ -92,8 +94,8 @@ time. Other compressed files are read up to 1 GB.
 ## What it does
 
 - **File browser** like LIST's opening screen, with a preview pane (three
-  columns, like Finder's, in wide windows), find by name, tagging, disk usage,
-  recent directories and `ls` colors
+  columns, like macOS Finder's, in wide windows), find by name, tagging, disk
+  usage, recent directories and `ls` colors
 - **Viewer** with search (literal or regex), filtering, bookmarks, line numbers,
   wrapping, and follow mode like `tail -f`
 - **Hands off** to your editor (`V`), the default application (`O`) or a web

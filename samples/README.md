@@ -20,6 +20,8 @@ Small files for trying lyst's table view by hand (`lyst samples/people.csv`).
 | `photo.jpg` | A JPEG's metadata: EXIF camera, exposure and date fields, and a GPS position |
 | `tone.mp3`, `tone.flac` | Audio metadata: duration, sample rate, ID3v2 tags with a cover picture, and Vorbis comments |
 | `clip.mov` | Video metadata: duration, dimensions, creation date and location, and its audio track |
+| `comic.cbz`, `comic.cbr`, `comic.cb7`, `comic.cbt` | Comic books (zip, RAR, 7z, tar): the cover in the preview pane, the details from `ComicInfo.xml`, and three pages stored out of order (`page10` first) that PgDn turns in reading order |
+| `notes.rtf` | RTF as text: Windows-1252 and `\u` characters, a Japanese font in Shift-JIS, bullets, a table, a link; its title and author on the `=` page; a picture and a footer left out |
 
 The two source files are real programs that work on the data files here:
 `python3 samples/inventory.py` reads `semicolons.txt`, and
@@ -33,6 +35,10 @@ compressed copy, which lyst decompresses itself and shows as a table.
 `reads.bam` is `samtools view -b --no-PG -o samples/reads.bam samples/reads.sam`.
 `variants.bcf` is written from `variants.vcf` with noodles, by
 `cargo test -- --ignored make_sample_bcf` (bcftools isn't needed).
+
+The comic books are written by `cargo test -- --ignored make_sample_comics`,
+with the zip, RAR, 7z and tar writers lyst's tests use, from the same three
+drawn pages. `notes.rtf` is written by hand.
 
 The data files are written by the formats' own Python writers (NumPy, pandas
 with openpyxl and odfpy, pyreadr) with `samples/make-data-samples.py`; its

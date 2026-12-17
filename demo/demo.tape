@@ -182,6 +182,34 @@ Sleep 2.5s
 Type "x"
 Sleep 1.5s
 
+# A comic book previews (P) as its cover, with its details. Enter lists its
+# pages; a page shows as a picture, and PgDn turns to the next one (in
+# reading order: page10 comes last, though it's first in the archive).
+Type "x"
+Sleep 800ms
+Type "/comic.cb7"
+Sleep 800ms
+Down
+Sleep 500ms
+Type "P"
+Sleep 3.5s
+Enter
+Sleep 2.5s
+Down
+Sleep 300ms
+Down
+Sleep 600ms
+Enter
+Sleep 2s
+PageDown
+Sleep 1.8s
+PageDown
+Sleep 2s
+Type "x"
+Sleep 1.2s
+Type "x"
+Sleep 1s
+
 Type "q"
 Sleep 1s
 

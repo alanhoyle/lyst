@@ -1,109 +1,109 @@
 name: Release
 
-# Pushing a version tag (git tag v0.2.0 && git push origin v0.2.0) builds
-# lyst for each platform and publishes a GitHub release with the binaries.
+# Pushing a version tag (git tag v0.2.0 && git push origin v0.2.0) publishes a
+# GitHub release with the binaries the Build workflow made from that commit;
+# nothing is built again. If Build is still running, this waits for it.
+#
+# Run by hand (gh workflow run release.yml --ref some-branch), it packages
+# that branch's binaries the same way and keeps them as an artifact, without
+# publishing anything: a dry run.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
-
-env:
-  CARGO_TERM_COLOR: always
+  actions: read
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        # Each job builds one or more targets: "asset-name=rust-target".
-        # Both Macs build on one runner, as macOS runners are the scarcest.
-        include:
-          # musl: static binaries that run on any Linux distribution.
-          - name: linux-x86_64
-            os: ubuntu-latest
-            builds: linux-x86_64=x86_64-unknown-linux-musl
-          - name: linux-arm64
-            os: ubuntu-24.04-arm
-            builds: linux-arm64=aarch64-unknown-linux-musl
-          - name: macos
-            os: macos-latest
-            builds: macos-arm64=aarch64-apple-darwin macos-x86_64=x86_64-apple-darwin
-          - name: windows-x86_64
-            os: windows-latest
-            builds: windows-x86_64=x86_64-pc-windows-msvc
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUBLISH: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Check the tag matches Cargo.toml
-        shell: bash
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$PUBLISH" = true ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
             exit 1
           fi
+          echo "TAG=v$version" >> "$GITHUB_ENV"
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Add the targets
-        shell: bash
-        run: for b in ${{ matrix.builds }}; do rustup target add "${b#*=}"; done
-
-      - name: Install musl tools
-        if: contains(matrix.builds, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: Build
-        shell: bash
+      - name: Find this commit's build
         run: |
-          args=()
-          for b in ${{ matrix.builds }}; do args+=(--target "${b#*=}"); done
-          cargo build --release --locked "${args[@]}"
-
-      - name: Package
-        shell: bash
-        run: |
-          mkdir out
-          for b in ${{ matrix.builds }}; do
-            name="${b%%=*}" target="${b#*=}"
-            dir="lyst-$GITHUB_REF_NAME-$name"
-            mkdir "$dir"
-            cp README.md LICENSE "$dir/"
-            if [ "$RUNNER_OS" = Windows ]; then
-              cp "target/$target/release/lyst.exe" "$dir/"
-              7z a "out/$dir.zip" "$dir" > /dev/null
-            else
-              cp "target/$target/release/lyst" "$dir/"
-              tar czf "out/$dir.tar.gz" "$dir"
+          start=$SECONDS
+          while :; do
+            runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --commit "$GITHUB_SHA" \
+              --event push --limit 20 --json databaseId,status,conclusion)
+            ok=$(jq -r 'map(select(.conclusion == "success"))[0].databaseId // empty' <<< "$runs")
+            going=$(jq -r 'map(select(.status != "completed"))[0].databaseId // empty' <<< "$runs")
+            if [ -n "$ok" ]; then
+              echo "Using the binaries from Build run $ok"
+              echo "BUILD_RUN=$ok" >> "$GITHUB_ENV"
+              break
             fi
+            elapsed=$((SECONDS - start))
+            if [ -z "$going" ] && [ "$runs" != "[]" ]; then
+              echo "::error::Build failed for $GITHUB_SHA. Fix it (or rerun it: gh run rerun), then push the tag again."
+              exit 1
+            fi
+            if [ -z "$going" ] && [ "$elapsed" -ge 300 ]; then
+              echo "::error::No Build run for $GITHUB_SHA. Push the commit to a branch, let Build finish, then push the tag again."
+              exit 1
+            fi
+            if [ "$elapsed" -ge 5400 ]; then
+              echo "::error::Build for $GITHUB_SHA didn't finish within 90 minutes."
+              exit 1
+            fi
+            echo "Waiting for Build ${going:-to start} ($((elapsed / 60)) min so far)"
+            sleep 30
           done
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}
-          path: out/*
-          if-no-files-found: error
+      - name: Download the binaries
+        run: gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'lyst-*' --dir bins
 
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Package
+        run: |
+          mkdir dist
+          for d in bins/*/*/; do
+            name=$(basename "$d")
+            dir="lyst-$TAG-$name"
+            mkdir "$dir"
+            cp README.md LICENSE "$dir/"
+            if [ -f "$d/lyst.exe" ]; then
+              cp "$d/lyst.exe" "$dir/"
+              zip -qr "dist/$dir.zip" "$dir"
+            else
+              # Artifacts don't keep the executable bit.
+              cp "$d/lyst" "$dir/"
+              chmod +x "$dir/lyst"
+              tar czf "dist/$dir.tar.gz" "$dir"
+            fi
+          done
+          ls dist
+          if [ "$(ls dist | wc -l)" -ne 5 ]; then
+            echo "::error::Expected 5 packages"
+            exit 1
+          fi
+          cd dist && sha256sum * > SHA256SUMS
 
       - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: env.PUBLISH == 'true'
         run: >
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
           --title "lyst $GITHUB_REF_NAME"
           --generate-notes
+
+      - name: Keep the packages (dry run)
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

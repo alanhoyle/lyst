@@ -1,7 +1,11 @@
 name: Build
 
+# Checks and builds every push and pull request. The binaries it builds are
+# the ones a release publishes: pushing a version tag packages them (see
+# release.yml) rather than building again.
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -21,22 +25,36 @@ jobs:
       # Let every platform finish, so one failure doesn't hide another.
       fail-fast: false
       matrix:
+        # Each job builds one or more targets: "asset-name=rust-target".
+        # Both Macs build on one runner, as macOS runners are the scarcest.
         include:
+          # musl: static binaries that run on any Linux distribution.
           - name: linux-x86_64
             os: ubuntu-latest
-            bin: lyst
-          - name: macos-arm64
+            builds: linux-x86_64=x86_64-unknown-linux-musl
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            builds: linux-arm64=aarch64-unknown-linux-musl
+          - name: macos
             os: macos-latest
-            bin: lyst
+            builds: macos-arm64=aarch64-apple-darwin macos-x86_64=x86_64-apple-darwin
           - name: windows-x86_64
             os: windows-latest
-            bin: lyst.exe
+            builds: windows-x86_64=x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Add the targets
+        shell: bash
+        run: for b in ${{ matrix.builds }}; do rustup target add "${b#*=}"; done
+
+      - name: Install musl tools
+        if: contains(matrix.builds, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - uses: Swatinem/rust-cache@v2
 
@@ -47,10 +65,27 @@ jobs:
         run: cargo test --locked
 
       - name: Build release
-        run: cargo build --release --locked
+        shell: bash
+        run: |
+          args=()
+          for b in ${{ matrix.builds }}; do args+=(--target "${b#*=}"); done
+          cargo build --release --locked "${args[@]}"
+
+      - name: Collect the binaries
+        shell: bash
+        run: |
+          for b in ${{ matrix.builds }}; do
+            name="${b%%=*}" target="${b#*=}"
+            mkdir -p "bins/$name"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$target/release/lyst.exe" "bins/$name/"
+            else
+              cp "target/$target/release/lyst" "bins/$name/"
+            fi
+          done
 
       - uses: actions/upload-artifact@v7
         with:
           name: lyst-${{ matrix.name }}
-          path: target/release/${{ matrix.bin }}
+          path: bins/
           if-no-files-found: error

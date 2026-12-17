@@ -10,6 +10,7 @@ press `h` in lyst; for options, run `lyst --help`.
 - [Comic books](#comic-books)
 - [Data files](#data-files)
 - [RTF documents](#rtf-documents)
+- [JSON and XML](#json-and-xml)
 - [Images, audio and video](#images-audio-and-video)
 - [Input preprocessors](#input-preprocessors)
 - [Large files](#large-files)
@@ -155,6 +156,30 @@ lyst converts them itself, ahead of any preprocessor.
 - A damaged file shows the text up to the damage; up to 256 MB of text is
   shown.
 
+## JSON and XML
+
+Minified JSON and XML (an API response, an exported config, an SVG all on one
+line) are laid out with indentation when they're opened. `P` switches between
+that and the file as it is, and lays out any JSON or XML file, minified or not.
+
+- A file counts as minified when its first 64 KB has a line at least 1 KB long
+  and fewer than one line break per KB.
+- JSON and XML are known by extension (`.json`, `.jsonl`, `.geojson`, `.xml`,
+  `.svg`, `.plist`, `.gpx`, `.kml`, `.rss` and others, also compressed) or by
+  how the file starts (`{"`, `[{`, `<?xml`, or a tag). HTML isn't laid out.
+- Only line breaks and indentation are added. Keys stay in their order, and
+  numbers (`1.50e3`), escapes, duplicate keys, comments and text are kept as
+  they are. Damaged or cut-off files are laid out as far as they go.
+- JSON Lines: each record is laid out on its own, with a blank line between.
+- XML: an element holding only text stays on one line; one mixing text and
+  elements (a paragraph with emphasis) or with `xml:space="preserve"` is kept
+  as it is.
+- The status bar says `reformatted`, and the `=` page gives the sizes before
+  and after. Search, filters and sorts work on the laid-out text; `P` keeps a
+  filter or sort. Follow mode (`T`, `-f`) needs the file as it is.
+- JSON and XML files skip the input preprocessor, which may run jq on them.
+- Up to 256 MB of laid-out text is shown.
+
 ## Images, audio and video
 
 Media files open as a table of their metadata, one row per field under a section
@@ -195,6 +220,7 @@ appears in the status bar. `--no-preprocess` turns them off.
 - Text files of 64 MB or more are shown as they are, without the preprocessor:
   it would pass them through unchanged, but lyst would have to read all of its
   output to know that.
+- JSON and XML files skip the preprocessor: lyst lays them out itself.
 - If a preprocessor's output is the file itself, or the file with colors added,
   lyst shows the file instead, so it keeps its own highlighting and follow mode.
 
@@ -267,6 +293,7 @@ it. Searching works through the file in pieces the same way.
 | Compressed file, except bgzip text        | 1 GB decompressed      | the first 1 GB, with a message    |
 | File inside a zip, RAR, 7z or `.tar.gz`   | 1 GB                   | not opened                        |
 | RTF document                              | 256 MB of text         | the start, with a message         |
+| Laid-out JSON or XML                      | 256 MB of text         | the start, with a message         |
 | BAM or BCF                                | 256 MB of text         | the first records, with a message |
 | Data file converted to a table            | 256 MB of text         | the first rows, with a message    |
 | Filter                                    | 1 GB of matching lines | refused: filter more narrowly     |

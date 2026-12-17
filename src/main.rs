@@ -21,6 +21,7 @@ mod picture;
 mod preview;
 mod preprocess;
 mod rows;
+mod reformat;
 mod rtf;
 mod search;
 mod settings;
@@ -284,7 +285,9 @@ fn main() -> ExitCode {
     // Open the first file that loads; report the rest as we go.
     let mut first = None;
     for (i, s) in sources.iter().enumerate() {
-        match s.load() {
+        // Follow mode shows the file as it is, to keep reading as it grows.
+        let loaded = if opts.follow && matches!(s, Source::Path(_)) { s.load() } else { s.open() };
+        match loaded {
             Ok(d) => {
                 first = Some((i, d));
                 break;

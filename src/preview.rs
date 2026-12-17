@@ -102,7 +102,8 @@ impl Preview {
                         || doc.archive.is_some()
                         || doc.table.is_some()
                         || doc.filter.is_some()
-                        || doc.converted.is_some();
+                        || doc.converted.is_some()
+                        || doc.reformatted.is_some();
                 let complete = converted && note.is_none();
                 let app = App::preview(*doc, opts.clone(), x, y, w, h);
                 let mut about = app.view_labels().join("  ");
@@ -167,7 +168,7 @@ pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loa
         return lines(size, vec![text, String::new(), "Enter to view it".into()]);
     }
     let picture = crate::picture::is_image(path).then(|| crate::picture::load(path, cols, crate::picture::rows_for(rows)).ok()).flatten();
-    match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES)) {
+    match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES).map(crate::app::auto_reformat)) {
         Ok(doc) => match picture {
             Some(p) => Loaded::Image(Box::new(doc), p, size),
             None => match cover(&doc, (cols, rows)) {

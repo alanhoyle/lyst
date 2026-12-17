@@ -109,6 +109,15 @@ pub struct Converted {
     pub details: Vec<(&'static str, String)>,
 }
 
+/// What a document lyst reformatted (minified JSON or XML, indented) was.
+pub struct Reformatted {
+    pub kind: crate::reformat::Kind,
+    /// The document as it was, shown again by `P`.
+    pub original: Box<Document>,
+    /// For each line, the offset in `original` of what starts it.
+    pub src: Vec<usize>,
+}
+
 /// An immutable view of a file's bytes plus an index of line start offsets.
 pub struct Document {
     pub name: String,
@@ -128,6 +137,8 @@ pub struct Document {
     /// Set when lyst converted this to text itself (an RTF document): from
     /// what, and what the file says about itself, for the info page.
     pub converted: Option<Converted>,
+    /// Set when lyst reformatted this: what it was.
+    pub reformatted: Option<Reformatted>,
     path: Option<PathBuf>,
     data: Data,
     /// Where its lines start.
@@ -216,6 +227,7 @@ impl Document {
             index: LineIndex::new(),
             stamp: None,
             converted: None,
+            reformatted: None,
         };
         d.index_start();
         let bytes = d.data.slice().unwrap_or_default();
@@ -236,6 +248,7 @@ impl Document {
             index: LineIndex::new(),
             stamp: None,
             converted: None,
+            reformatted: None,
         };
         d.index_start();
         d
@@ -298,7 +311,7 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None, converted: None };
+        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None, converted: None, reformatted: None };
         d.index_start();
         Ok(d)
     }

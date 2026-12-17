@@ -80,6 +80,8 @@ lyst samples/project.tar.gz   # an archive: Enter views a file, X returns
   contents; Enter views a file inside. Comic books (`.cbz`, `.cbr`, `.cb7`,
   `.cbt`) preview as their cover, and their pages turn with PgDn
 - **Documents:** RTF, shown as its text
+- **JSON and XML:** minified files are laid out with indentation; `P` switches
+  between that and the file as it is
 - **Data files:** spreadsheets (xlsx, xls, xlsb, ods), BAM and BCF (as SAM and
   VCF), NumPy `.npy`/`.npz`, and R `.rds`/`.RData`, as tables
 - **Images, audio and video:** pictures drawn in the terminal (full resolution

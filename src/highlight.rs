@@ -420,7 +420,9 @@ impl DocHighlighter {
             ss.find_syntax_by_extension(name).or_else(|| ss.find_syntax_by_extension(ext?))
         };
         let by_first_line = || ss.find_syntax_by_first_line(std::str::from_utf8(&doc.line(0).1).ok()?);
-        let syntax = cfg.force.or_else(by_name).or_else(by_first_line)?;
+        // Laid out by lyst, so known to be JSON or XML, named so or not (standard input).
+        let reformatted = || ss.find_syntax_by_extension(&doc.reformatted.as_ref()?.kind.label().to_ascii_lowercase());
+        let syntax = cfg.force.or_else(by_name).or_else(reformatted).or_else(by_first_line)?;
         if syntax.name == "Plain Text" {
             return None;
         }

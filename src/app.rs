@@ -62,7 +62,9 @@ DISPLAY
                             (Left/Right select one, highlighted in the
                             header), descending / ascending; numbers by value,
                             chr2 before chr10; again for file order
-  P                         (table view) pin the first column (on by default)
+  P                         lay out JSON or XML, or show it as it is (minified
+                            files are laid out on their own); in a table view,
+                            pin the first column (on by default)
 
 ARCHIVES, DATA AND COMPRESSED FILES
   gzip, bgzip, bzip2, xz and zstd files are decompressed (the first 1 GB;
@@ -224,12 +226,20 @@ pub(crate) fn render(out: &[u8], w: u16, h: u16) -> vt100::Parser {
     p
 }
 
+#[derive(Clone)]
 pub enum Source {
     Stdin,
     Path(PathBuf),
 }
 
 impl Source {
+    /// The document as the viewer shows it: `load`, then laid out if it's
+    /// minified JSON or XML.
+    pub fn open(&self) -> io::Result<Document> {
+        self.load().map(auto_reformat)
+    }
+
+    /// The document as it is (for `cat`, and follow mode).
     pub fn load(&self) -> io::Result<Document> {
         match self {
             Source::Stdin => {
@@ -326,6 +336,52 @@ fn rtf_document(name: &str, origin: &crate::archive::Origin) -> io::Result<Optio
         d.note = Some(format!("Showing the first {} of the document's text", crate::compress::size(d.len() as u64)));
     }
     Ok(Some(d))
+}
+
+/// `doc`, laid out if it's minified JSON or XML; else as it is. Only text
+/// lyst reads itself: not a preprocessor's output, a table or listing, or
+/// text lyst converted.
+pub fn auto_reformat(doc: Document) -> Document {
+    if doc.filter.is_some()
+        || doc.archive.is_some()
+        || doc.table.is_some()
+        || doc.converted.is_some()
+        || doc.reformatted.is_some()
+        || doc.bgzf().is_some()
+    {
+        return doc;
+    }
+    let head = doc.head(64 << 10);
+    let Some(kind) = crate::reformat::kind(&doc.name, &head) else { return doc };
+    if !crate::reformat::minified(&head) || doc.looks_binary() {
+        return doc;
+    }
+    drop(head);
+    reformat_doc(doc, kind)
+}
+
+/// `doc` reformatted as `kind`, or `doc` itself back if that was canceled.
+fn reformat_doc(doc: Document, kind: crate::reformat::Kind) -> Document {
+    let max = crate::job::limits().text;
+    // Laying out adds bytes; more source than this can't fit in `max`,
+    // unless it's mostly spaces.
+    let take = doc.len().min(max.saturating_mul(2));
+    let bytes: std::sync::Arc<[u8]> = doc.read(0..take).into_owned().into();
+    let shared = bytes.clone();
+    let done = crate::preprocess::with_progress("Reformatting", &doc.name, move |cancel| {
+        crate::reformat::run(kind, &shared, max, cancel)
+    });
+    let Ok(Some(out)) = done else { return doc };
+    drop(bytes);
+    let mut d = Document::from_bytes(doc.name.clone(), out.text);
+    d.compressed = doc.compressed;
+    d.note = if out.cut || take < doc.len() {
+        Some(format!("Showing the first {} reformatted (P shows the file as it is)", crate::compress::size(d.len() as u64)))
+    } else {
+        doc.note.clone()
+    };
+    d.reformatted = Some(crate::doc::Reformatted { kind, original: Box::new(doc), src: out.src });
+    d
 }
 
 /// A compressed file's contents: a table or listing if it holds a data
@@ -492,8 +548,15 @@ fn data_document(name: &str, c: crate::archive::Contents) -> Option<Document> {
 }
 
 /// Loads a file as it is, or as its input preprocessor presents it.
+/// Whether `p` is JSON or XML, which lyst lays out itself (`P`), so a
+/// preprocessor doesn't get it (lesspipe may run jq on JSON).
+fn json_or_xml(p: &Path) -> bool {
+    let head = std::fs::File::open(p).map(|mut f| crate::data::read_up_to(&mut f, 64)).unwrap_or_default();
+    crate::reformat::kind(&p.to_string_lossy(), &head).is_some()
+}
+
 fn load_file(p: &Path) -> io::Result<Document> {
-    if crate::table::reads_directly(&p.to_string_lossy()) || large_text(p) {
+    if crate::table::reads_directly(&p.to_string_lossy()) || large_text(p) || json_or_xml(p) {
         return Document::open(p);
     }
     match crate::preprocess::file(p)? {
@@ -548,7 +611,7 @@ pub fn load_head(p: &Path, max: u64) -> io::Result<Document> {
     let mut head = Document::open_range(name.clone(), p, 0, len.min(max))?;
     let cut = |n: u64| format!("Showing the first {} of {}", crate::compress::size(n), crate::compress::size(len));
     head.note = note.or_else(|| (len > max).then(|| cut(max)));
-    if crate::table::reads_directly(&name) || large_text(p) {
+    if crate::table::reads_directly(&name) || large_text(p) || json_or_xml(p) {
         return Ok(head);
     }
     if let Some((bytes, filter)) = crate::preprocess::file(p)? {
@@ -873,6 +936,9 @@ impl App {
         if let Some(c) = &self.doc.converted {
             labels.push(c.from);
         }
+        if self.doc.reformatted.is_some() {
+            labels.push("reformatted");
+        }
         if self.view.hex {
             labels.push("HEX");
         } else if let Some(t) = &self.view.table {
@@ -1097,7 +1163,8 @@ impl App {
         }
         self.full_redraw = true;
         let line = self.view.top_line + 1;
-        match self.slots[self.cur].source.load() {
+        let source = &self.slots[self.cur].source;
+        match if self.opts.follow { source.load() } else { source.open() } {
             Ok(doc) => {
                 self.view = View::new(&doc, &self.opts);
                 self.doc = doc;
@@ -1409,13 +1476,22 @@ impl App {
                 row(label, value.clone());
             }
         }
-        if let Some((codec, packed)) = doc.compressed {
+        if let Some(r) = &doc.reformatted {
             let size = crate::compress::size;
-            if let Some(g) = doc.bgzf() {
+            row(
+                "Reformatted",
+                format!("{}, indented by lyst ({} → {}; P shows it as it is)", r.kind.label(), size(r.original.len() as u64), size(doc.len() as u64)),
+            );
+        }
+        // Compression sizes are the file's, not the reformatted text's.
+        let file = doc.reformatted.as_ref().map_or(doc, |r| &*r.original);
+        if let Some((codec, packed)) = file.compressed {
+            let size = crate::compress::size;
+            if let Some(g) = file.bgzf() {
                 let blocks = g.blocks();
-                row("Compression", format!("{}, {blocks} blocks, {} → {}", codec.label(), size(packed), size(doc.len() as u64)));
-            } else if doc.archive.is_none() && doc.table.is_none() {
-                row("Compression", format!("{}, {} → {}", codec.label(), size(packed), size(doc.len() as u64)));
+                row("Compression", format!("{}, {blocks} blocks, {} → {}", codec.label(), size(packed), size(file.len() as u64)));
+            } else if file.archive.is_none() && file.table.is_none() {
+                row("Compression", format!("{}, {} → {}", codec.label(), size(packed), size(file.len() as u64)));
             } else {
                 row("Compression", format!("{}, {}", codec.label(), size(packed)));
             }
@@ -1864,6 +1940,7 @@ impl App {
             Err(e) => return self.error(format!("{}: {e}", entry.name)),
         };
         doc.note = note.or(doc.note);
+        let doc = auto_reformat(doc);
         let mut view = View::new(&doc, &self.opts);
         view.entry = place;
         if self.chrome
@@ -1950,7 +2027,7 @@ impl App {
         while self.leave_member() {}
         let (doc, view) = match self.slots[idx].parked.take() {
             Some(p) => p,
-            None => match self.slots[idx].source.load() {
+            None => match self.slots[idx].source.open() {
                 Ok(d) => {
                     let v = View::new(&d, &self.opts);
                     (d, v)
@@ -2349,6 +2426,7 @@ impl App {
                 let on = t.pin;
                 self.flash(if on { "First column pinned" } else { "First column scrolls" });
             }
+            KeyCode::Char('p' | 'P') if !self.view.hex => self.toggle_reformat(),
             KeyCode::Char('y') => self.copy(false),
             KeyCode::Char('Y') => self.copy(true),
             KeyCode::Char('=') => self.mode = Mode::Info { scroll: 0 },
@@ -2488,12 +2566,81 @@ impl App {
         self.normalize();
     }
 
+    /// `P` outside a table: lays out JSON or XML, or shows a laid-out
+    /// file as it is, near the same place. A filter or sort stays.
+    fn toggle_reformat(&mut self) {
+        let raw = self.view.derived.as_ref().map_or(&self.doc, |d| &d.base);
+        let kind = match &raw.reformatted {
+            Some(_) => None,
+            None => match crate::reformat::kind(&raw.name, &raw.head(64 << 10)) {
+                Some(k) => Some(k),
+                None => return self.flash("P lays out JSON or XML; this doesn't look like either"),
+            },
+        };
+        if raw.archive.is_some() || raw.table.is_some() || raw.converted.is_some() || raw.filter.is_some() {
+            return self.flash("P lays out JSON or XML that lyst reads itself, not a listing or converted text");
+        }
+        if self.opts.follow {
+            return self.error("Can't lay out a file being followed (T stops following)");
+        }
+        let ops = self.ops();
+        if !ops.is_empty() {
+            self.set_ops(Vec::new());
+        }
+        let top = self.view.top_line;
+        self.count_lines(top + 2);
+        let doc = std::mem::replace(&mut self.doc, Document::from_bytes("", Vec::new()));
+        let (doc, line, msg) = match kind {
+            None => {
+                let mut doc = doc;
+                let r = doc.reformatted.take().expect("reformatted");
+                let at = r.src.get(top).copied().unwrap_or(0);
+                (*r.original, Err(at), format!("Showing the {} as it is (P lays it out)", r.kind.label()))
+            }
+            Some(kind) => {
+                let at = doc.line_start(top);
+                let d = reformat_doc(doc, kind);
+                match &d.reformatted {
+                    Some(r) => {
+                        let line = r.src.partition_point(|&o| o <= at).saturating_sub(1);
+                        (d, Ok(line), format!("{} laid out (P shows it as it is)", kind.label()))
+                    }
+                    None => (d, Ok(top), "Canceled".to_string()),
+                }
+            }
+        };
+        self.doc = doc;
+        let mut view = View::new(&self.doc, &self.opts);
+        view.ansi = self.view.ansi;
+        view.hscroll = 0;
+        self.view = view;
+        self.view.top_line = match line {
+            Ok(l) => l,
+            Err(at) => {
+                self.count_to(at);
+                self.doc.line_of_offset(at)
+            }
+        };
+        self.invalidate_layout();
+        self.normalize();
+        if !ops.is_empty() {
+            self.set_ops(ops);
+        }
+        self.flash(msg);
+        if self.doc.note.is_some() && self.doc.reformatted.is_some() {
+            self.show_note();
+        }
+    }
+
     fn toggle_follow(&mut self) {
         if matches!(self.slots[self.cur].source, Source::Stdin) {
             return self.error("Can't follow standard input");
         }
         if self.doc.filter.is_some() || self.doc.converted.is_some() {
             return self.error("Can't follow preprocessed or converted input");
+        }
+        if self.doc.reformatted.is_some() {
+            return self.error("Can't follow reformatted text (P shows the file as it is)");
         }
         if self.doc.compressed.is_some() {
             return self.error("Can't follow a compressed file");
@@ -2949,6 +3096,9 @@ impl App {
         }
         if let Some(c) = &self.doc.converted {
             flags.insert(0, c.from);
+        }
+        if self.doc.reformatted.is_some() {
+            flags.insert(0, "reformatted");
         }
         if let Some((codec, _)) = self.doc.compressed {
             flags.insert(0, codec.label());
@@ -3688,6 +3838,63 @@ mod tests {
         a.on_key(key('T'));
         assert!(a.message.as_ref().is_some_and(|(m, _)| m.contains("converted")), "{:?}", a.message);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn minified_json_and_xml_are_laid_out_and_p_shows_them_as_they_are() {
+        for (path, first, kind) in [("samples/api.json", "  \"api\": \"v2\",", "JSON"), ("samples/feed.xml", "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"en\">", "XML")] {
+            let src = Source::Path(path.into());
+            let mut a = App::new(vec![src.clone()], 0, src.open().unwrap(), opts());
+            a.resize(100, 20);
+            assert!(a.doc.reformatted.is_some(), "{path}");
+            assert_eq!(a.doc.line(1).1.as_ref(), first.as_bytes(), "{path}");
+            assert!(a.view_labels().contains(&"reformatted"), "{path}");
+            let info = a.info_lines().join("\n");
+            assert!(info.contains(&format!("  Reformatted   {kind}, indented by lyst")), "{info}");
+            a.on_key(key('T'));
+            assert!(a.message.as_ref().is_some_and(|(m, _)| m.contains("reformatted")), "{:?}", a.message);
+            a.on_key(key('P'));
+            assert!(a.doc.reformatted.is_none());
+            assert_eq!(a.doc.line_count(), 1, "{path}: as it is, one line");
+            a.on_key(key('P'));
+            assert!(a.doc.reformatted.is_some());
+            // Shown raw (`cat`), it's as it is.
+            assert_eq!(src.load().unwrap().line_count(), 1);
+            // Highlighted as what it is, even with no name to go by (standard input).
+            let piped = auto_reformat(Document::from_bytes("<stdin>", std::fs::read(path).unwrap()));
+            let hl = crate::highlight::DocHighlighter::detect(&piped, &HlConfig::new(true, None, None).unwrap());
+            assert_eq!(hl.map(|h| h.name().to_string()).as_deref(), Some(kind), "{path}");
+        }
+    }
+
+    #[test]
+    fn p_lays_out_json_lines_near_the_same_place_and_keeps_a_filter() {
+        let path = std::env::temp_dir().join(format!("lyst-lines-{}.jsonl", std::process::id()));
+        let text: String = (0..20).map(|i| format!("{{\"id\":{i},\"tag\":\"{}\"}}\n", if i % 2 == 0 { "a" } else { "b" })).collect();
+        std::fs::write(&path, text).unwrap();
+        let mut a = archive_app(&path);
+        a.resize(100, 6);
+        assert!(a.doc.reformatted.is_none(), "short lines aren't minified");
+        a.view.top_line = 3;
+        a.on_key(key('P'));
+        assert!(a.doc.reformatted.is_some());
+        let line = |a: &App, i| String::from_utf8_lossy(&a.doc.line(i).1).into_owned();
+        assert_eq!(line(&a, a.view.top_line), "{");
+        assert_eq!(line(&a, a.view.top_line + 1), "  \"id\": 3,");
+        a.on_key(key('P'));
+        assert_eq!(a.view.top_line, 3, "back where it was");
+        a.on_key(key('P'));
+        a.apply_filter("\"a\"");
+        assert_eq!(a.doc.line_count(), 10, "the laid-out tag lines");
+        a.on_key(key('P'));
+        assert!(a.view.derived.as_ref().is_some_and(|d| d.base.reformatted.is_none()));
+        assert_eq!(a.doc.line_count(), 10, "the even records, as they are");
+        let _ = std::fs::remove_file(&path);
+        // Not JSON or XML: a message, nothing else.
+        let mut a = archive_app(std::path::Path::new("samples/peaks.rs"));
+        a.on_key(key('P'));
+        assert!(a.doc.reformatted.is_none());
+        assert!(a.message.as_ref().is_some_and(|(m, _)| m.contains("doesn't look like")), "{:?}", a.message);
     }
 
     #[test]

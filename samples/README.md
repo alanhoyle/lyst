@@ -21,6 +21,8 @@ Small files for trying lyst's table view by hand (`lyst samples/people.csv`).
 | `tone.mp3`, `tone.flac` | Audio metadata: duration, sample rate, ID3v2 tags with a cover picture, and Vorbis comments |
 | `clip.mov` | Video metadata: duration, dimensions, creation date and location, and its audio track |
 | `comic.cbz`, `comic.cbr`, `comic.cb7`, `comic.cbt` | Comic books (zip, RAR, 7z, tar): the cover in the preview pane, the details from `ComicInfo.xml`, and three pages stored out of order (`page10` first) that PgDn turns in reading order |
+| `api.json` | Minified JSON, laid out when opened (`P` shows it as it is): nested objects, `1.20e2`-style numbers kept as written, a `\u` escape, empty arrays and objects |
+| `feed.xml` | A minified Atom feed, laid out: a comment, CDATA, and an XHTML paragraph whose text and emphasis stay on one line |
 | `notes.rtf` | RTF as text: Windows-1252 and `\u` characters, a Japanese font in Shift-JIS, bullets, a table, a link; its title and author on the `=` page; a picture and a footer left out |
 
 The two source files are real programs that work on the data files here:
@@ -38,7 +40,7 @@ compressed copy, which lyst decompresses itself and shows as a table.
 
 The comic books are written by `cargo test -- --ignored make_sample_comics`,
 with the zip, RAR, 7z and tar writers lyst's tests use, from the same three
-drawn pages. `notes.rtf` is written by hand.
+drawn pages. `notes.rtf`, `api.json` and `feed.xml` are written by hand.
 
 The data files are written by the formats' own Python writers (NumPy, pandas
 with openpyxl and odfpy, pyreadr) with `samples/make-data-samples.py`; its

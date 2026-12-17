@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -33,13 +33,14 @@ impl Walk {
         let r = root.to_path_buf();
         thread::spawn(move || {
             walk(&r, hidden, &s);
-            s.done.store(true, Relaxed);
+            // Release: whoever sees `done` sees every path found.
+            s.done.store(true, Release);
         });
         Walk { root: root.to_path_buf(), shared }
     }
 
     pub fn done(&self) -> bool {
-        self.shared.done.load(Relaxed)
+        self.shared.done.load(Acquire)
     }
 
     pub fn count(&self) -> usize {

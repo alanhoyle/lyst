@@ -805,10 +805,14 @@ impl Browser {
     /// selected (new results arrived); otherwise the first is selected.
     fn update_find(&mut self, keep: bool) {
         let Some(f) = &mut self.find else { return };
+        // Whether the walk is done, before what it found: if it finishes in
+        // between, the matches are all there, rather than missing the last
+        // ones with the walk counted as done, never to be looked at again.
+        let done = f.walk.done();
         let (hits, total) = f.walk.matching(&f.input, FIND_SHOWN);
         f.total = total;
         f.seen = f.walk.count();
-        f.walking = !f.walk.done();
+        f.walking = !done;
         let root = f.walk.root.clone();
         let (colors, base) = (&self.colors, self.theme.text);
         let selected = self.entries.get(self.sel).map(|e| e.path.clone()).filter(|_| keep);

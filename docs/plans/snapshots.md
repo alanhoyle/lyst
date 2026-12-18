@@ -208,8 +208,45 @@ implements it first. Time Machine is a second implementation, added in step
   in the background, and marks each as "same content" or "content differs".
   - The common case is a file with only a new time, which is worth knowing
     before restoring.
-  - Another key opens both versions in lyst's viewer, `[`/`]` switching
-    between them. A line-by-line diff view is later work.
+  - Other keys open one or both versions in a viewer, or in a diff tool.
+    See [Viewing and diffing](#viewing-and-diffing).
+
+## Viewing and diffing
+
+snapdiff has no viewer or diff view of its own. It runs other programs and
+takes the terminal back when they exit, as lyst does for the editor.
+
+- **Keys:** view the version here, view the snapshot's, view both, and
+  diff. A missing file has only the snapshot's version and a new file only
+  the one here, so for those the last two say there's nothing to compare.
+- **The viewer,** first match wins:
+  1. `--viewer <command>`, on the command line or in the settings file. It
+     may have arguments: `--viewer less -R` in the file,
+     `--viewer "less -R"` in a shell.
+  2. `lyst`, if it's on the `PATH`
+  3. `$PAGER`
+  4. `less`, then `more`
+
+  lyst comes before `$PAGER` because clusters often set that to `less` for
+  everyone, and `less` doesn't decode BAM and other data files by itself.
+- **The diff tool:** `--diff-tool <command>`, such as `vimdiff` or `delta`.
+  Without one, `diff -u` is piped into the viewer.
+- **Order and names:** "view both" passes the version here first, then the
+  snapshot's. A diff passes the snapshot's first, so `+` lines are what was
+  added since. Paths are absolute, so `.snapshot/<name>/` in one tells them
+  apart, and a name starting with `-` is never taken for an option.
+- **Switching between two files** is up to the viewer: `[`/`]` in lyst,
+  `:n`/`:p` in `less`, `:` in `moor`. A viewer that takes only one file
+  still works with the keys that view one version.
+- **Running it:** as `edit_command` in lyst's `external.rs` does. The
+  setting goes through `sh`, so it can have arguments; the paths are
+  passed separately, so their characters are never interpreted.
+- **A command that exits at once:** `less -F` (often set in `$LESS`) quits
+  if the file fits on one screen, and some diff tools only print. If the
+  command ran for less than a second, wait for a key before redrawing.
+- **Exit status:** a command that can't be run, or a viewer that fails, is
+  reported with the setting to change. `diff` exits with 1 when the files
+  differ, so for a diff tool only 2 and above is an error.
 
 ## Restoring
 
@@ -278,8 +315,10 @@ change each other's settings:
   names.
 - **Format:** the same as lyst's, with one command-line option per line,
   read before the command line, and `--no-config` to ignore it. Ctrl-S
-  saves the current settings to it. The parsing and saving code in
-  `settings.rs` is shared, but each program has its own options and file.
+  saves the current settings to it. Parsing and reading are shared with
+  lyst as they are. Saving is tied to lyst's own options (`Settings` and
+  `MANAGED`), so the part that replaces managed lines and keeps the rest is
+  split out, with each program passing its own options.
 - **Settings it would hold:**
   - which differences are shown (hide new files, hide permission-only
     changes)
@@ -288,44 +327,68 @@ change each other's settings:
   - the snapshot directory's name, `.snapshot` by default (some NetApp
     setups use `~snapshot`, or a renamed one)
   - colors (`--classic`)
-- **The viewer:** when snapdiff opens a file in lyst's viewer, the viewer
-  uses lyst's own viewer settings (wrap, theme, encoding) from lyst's file.
-  It only reads them; snapdiff never writes lyst's file.
+  - `--viewer` and `--diff-tool`
+- **lyst's settings:** snapdiff neither reads nor writes them. When the
+  viewer is lyst, it's a separate program that reads its own file.
 
 ## Shared code with lyst
 
-The tool reuses lyst's terminal drawing, file list, prompts, settings code
-and viewer. Copying with metadata is the same code the
-[file operations plan](file-operations.md) needs. So:
+Little of lyst is needed, perhaps 500 lines (an estimate from reading the
+code), so this doesn't wait for the [gyst plan](gyst.md)'s library split.
+That split wouldn't provide it anyway: it keeps `app`, `ui` and `browser`,
+where the drawing code is, in lyst.
 
-1. **Make lyst a library plus apps,** in a Cargo workspace:
-   `crates/lyst-core` (the library), `crates/lyst` (the terminal app) and
-   `crates/snapdiff`. The [gyst plan](gyst.md) describes the same split
-   and what it untangles. Whichever plan starts first does it, once.
-2. **snapdiff** depends on `lyst-core`. The release builds and packages it
-   with lyst.
-3. **A shared `copy` module** for copying with metadata, written once and
-   tested once, used by both the browser's C/M and snapdiff's restore.
+**Shared,** in a small library, `crates/lyst-common`:
+
+- drawing: `Painter`, `Style`, `Theme` and `draw_page` from `app.rs`
+- entering and leaving the terminal, from `main.rs`
+- text: cutting names to fit, sizes and dates from `browser.rs`,
+  permissions from `usage.rs`, and `owners`
+- `paths`, and the generic half of `settings.rs`
+- running a command on files, from `external.rs`, extended from one path
+  to several
+- later, `copy` (step 4)
+
+**Not shared:**
+
+- **The file list** (`browser.rs`) is built around previews, find and
+  history. snapdiff's rows are differences between two folders.
+- **`read_entries`** follows symlinks, skips entries that fail to list, and
+  converts names that aren't UTF-8 lossily. The comparison needs `lstat`,
+  every error, and exact names.
+- **The background walk** (`usage.rs`) only adds up totals. Borrow its
+  shape: a thread, shared progress, and stopping when dropped.
+- **The viewer** is run as a program.
+
+The repository becomes a Cargo workspace. lyst stays at the top for now,
+with `crates/lyst-common` and `crates/snapdiff` below it. The release
+builds and packages snapdiff with lyst, but snapdiff works without it.
+
+Copying with metadata is the same code the
+[file operations plan](file-operations.md) needs. It's written once, in
+`lyst-common`, by whichever plan gets there first.
 
 ## Steps
 
 Each step gets its own commit:
 
-1. **The library split,** shared with the gyst plan.
+1. **`lyst-common`,** holding only what's listed above. lyst behaves exactly
+   as before.
 2. **snapdiff for NetApp, read-only:**
    - finding `.snapshot`, with each "nothing to pick" message
    - the snapshot picker, with each snapshot's counts for this level
    - the one-level comparison: missing, changed and new
    - the background walk, summaries for folders below, and Esc
    - its own settings file
+   - viewing one or both versions, with `--viewer`
 
    This tests the riskiest assumptions (finding snapshots, NFS speed, the
    comparison rules) on a real NetApp before any code can write a file.
-3. **The `copy` module** with its tests: times, permissions, symlinks,
+3. **`--diff-tool`,** and comparing content on request.
+4. **The `copy` module** with its tests: times, permissions, symlinks,
    folders, extended attributes, and partial copies removed on error.
-4. **Restore:** tags, the confirmation, merging folders, and replacing with
+5. **Restore:** tags, the confirmation, merging folders, and replacing with
    a numbered backup.
-5. **Content compare on request,** and opening both versions in the viewer.
 6. **Packaging** in the release, a README line, and a section in
    `docs/reference.md`. The NetApp tool is complete here.
 7. **Secondary: Time Machine.** Listing local snapshots and backups,
@@ -343,6 +406,12 @@ Each step gets its own commit:
   never touches lyst's file.
 - **Time Machine (step 7):** unit tests on the path mapping. Mounting is
   checked by hand on this Mac, which has local snapshots.
+- **Viewer and diff tool:**
+  - the order they're chosen in, with each one missing in turn
+  - paths with spaces, quotes, `$` and a leading `-` arrive unchanged
+  - a command with arguments of its own
+  - `diff`'s exit status 1 isn't an error, and a command that isn't found is
+  - a command that exits at once waits for a key
 - **Restore:** missing files come back with their times and modes, a
   replaced file leaves `name~`, a second replace leaves `name.~1~` and
   doesn't touch `name~`, and an error partway leaves no partial file and
@@ -381,7 +450,7 @@ Each step gets its own commit:
 - **macOS permissions (step 7):** mounting snapshots may need `sudo`, and
   reading backups needs Full Disk Access for the terminal. Both should be
   explained in the tool's messages.
-- **The library split** churns every lyst module once. Do it in its own
+- **`lyst-common`** moves code out of lyst's largest files. Do it in its own
   commit, with no other change.
 
 ## Open questions

@@ -96,8 +96,10 @@ use:
 - **lyst only:** `app`, `ui`, `browser`, `themepick`, the drawing half of
   `picture`, and `filecolors` (LS_COLORS colors could be shared later).
 
-This is the same library split as step 1 of the
-[snapshot plan](snapshots.md). Whichever plan starts first does it, once.
+The [snapshot plan](snapshots.md) doesn't need this split. It shares only
+drawing, formatting and settings code, in `crates/lyst-common`. If that
+exists first, `owners`, `paths` and the generic half of `settings` are
+already there, and `lyst-core` depends on it or takes them over.
 
 ### Layout
 

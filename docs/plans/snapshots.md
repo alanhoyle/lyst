@@ -17,8 +17,8 @@ feature, added once the NetApp tool is complete.
 ## Goal
 
 Point it at a directory, pick a snapshot, and see what's different, then
-restore what you choose, with times and permissions kept as `cp -a` keeps
-them. In order of importance:
+restore what you choose, with its times, permissions and the other
+metadata listed under [Restoring](#restoring) kept. In order of importance:
 
 1. **Missing files:** in the snapshot, but not here now. This is the main
    use: what was deleted, and getting it back.
@@ -28,7 +28,7 @@ them. In order of importance:
 4. **Content:** compared only on request, for one file or a selection.
    Reading both copies over NFS is slow, so it never happens on its own.
 
-**Secondary:** the same for macOS Time Machine (step 6). Nothing before it
+**Secondary:** the same for macOS Time Machine (step 7). Nothing before it
 depends on it, and the tool is finished and useful without it.
 
 Out of scope: Windows, ZFS, btrfs, and comparing two snapshots with each
@@ -51,8 +51,8 @@ other (a later step, if wanted).
   - It doesn't support NetApp. It's built around one file's versions across
     snapshots, not a whole directory against one snapshot with size and time
     changes. See [Why not modify httm](#why-not-modify-httm).
-  - **Try it on the Mac before step 6.** If it covers Time Machine well
-    enough, step 6 can be dropped. Use a release, and don't restore with
+  - **Try it on the Mac before step 7.** If it covers Time Machine well
+    enough, step 7 can be dropped. Use a release, and don't restore with
     master (see below).
 - **`tmutil compare`** (macOS) compares Time Machine backups with each
   other or with the disk. It's text output only, and needs root.
@@ -114,6 +114,18 @@ author.
   up to the nearest ancestor that has one, and add the rest of the path.
 - **The snapshot's time:** the name's date when it has one, else the
   snapshot directory's modification time. Sort newest first.
+- **When there's nothing to pick,** say which of these it is, since each has
+  a different fix:
+  - **No `.snapshot`** here or in any folder above, up to the mount point:
+    the volume may have no snapshots, or hide the directory
+    (`-snapdir-access off`). Ask the storage admin.
+  - **`.snapshot` is there but can't be read** (permission denied): name
+    the directory.
+  - **Snapshots exist, but this folder isn't in the one chosen:** it was
+    made after that snapshot was taken. Everything here is new; say so
+    instead of listing it all.
+  - **A snapshot found above can't be read further down** (a folder on the
+    way is unreadable in it): name the folder.
 
 ### macOS Time Machine (secondary)
 
@@ -121,7 +133,7 @@ author.
   example `com.apple.TimeMachine.2026-12-14-145451.local`. To read one, it
   has to be mounted: `mount_apfs -o rdonly -s <snapshot>
   /System/Volumes/Data <mountpoint>`.
-  - Mounting probably needs root. Verify that in step 6; httm's `equine`
+  - Mounting probably needs root. Verify that in step 7; httm's `equine`
     uses `sudo`.
   - The tool would run the mount through `sudo` with a clear prompt, or
     print the command to run.
@@ -137,7 +149,7 @@ author.
 The rest of the program sees only this: a list of `Snapshot { name, time,
 root }`, and a function from a live path to its path in a snapshot. NetApp
 implements it first. Time Machine is a second implementation, added in step
-6 without changing anything else.
+7 without changing anything else.
 
 ## Comparing
 
@@ -149,12 +161,38 @@ implements it first. Time Machine is a second implementation, added in step
     folder, say).
   - Same: hidden by default.
   - A change in permissions only is listed, but marked minor.
-- **One level by default,** with folder rows summarizing what's below
-  them (`3 missing, 12 changed`) once the background walk reaches them.
-  Pressing a key walks the whole tree.
+- **What counts as a difference,** exactly:
+  - **Modification time** to the nanosecond, as both sides come from the
+    same server. If either side's nanoseconds are 0 (a sign of whole-second
+    times), only the seconds are compared.
+  - **Symlinks:** the link's target text (`readlink`), never what it points
+    to. A different target is "changed".
+  - **Permissions** are the mode bits. A different owner or group is
+    "minor" too. ACLs and extended attributes aren't compared: that's
+    extra calls per file over NFS, for a rare change.
+  - **Sockets, FIFOs and devices** are listed with their type, and never
+    restored.
+  - **Hard links:** each path is compared on its own. Links between files
+    aren't tracked.
+  - **Sparse files:** compared by size like any other file.
+- **Display depth and scan depth are separate:**
+  - **Display:** one level, the rows of this folder. That's two `readdir`s
+    and one `lstat` per entry on each side, so it appears quickly.
+  - **Scan:** once this level shows, a background walk goes below it, folder
+    by folder, to fill in each folder row's summary (`3 missing, 12
+    changed`). Until it reaches a folder, its row shows `…`. Opening a
+    folder moves the walk there first.
+  - **Esc** stops the walk, leaving the summaries it has. So does leaving
+    the folder. `--no-walk` (a setting) stops it from starting at all;
+    then a key walks below the folder row the cursor is on.
+  - **A key shows every level** as one flat list, walking all of it first.
 - **On a background thread,** with progress and Esc, like lyst's `U`
-  (`usage.rs`). Results appear as they come, since NFS directories can be
-  slow.
+  (`usage.rs`).
+- **Stable rows:** rows are keyed by relative path, and so are tags. The
+  one-level list is complete before the walk starts, so the walk only
+  updates summaries and never adds or moves rows. In the flat list of
+  every level, rows are added in walk order and sorted only when the walk
+  finishes or on request, so the cursor and tags stay put.
 - **Content, on request:** a key compares the selected files byte by byte,
   in the background, and marks each as "same content" or "content differs".
   - The common case is a file with only a new time, which is worth knowing
@@ -167,20 +205,56 @@ implements it first. Time Machine is a second implementation, added in step
 - **Select rows** (Space tags, as in lyst's browser), then a key restores
   them to their places here, after a confirmation that lists what will
   happen.
-- **Missing files and folders** are copied back.
+- **A missing file or folder** is copied back, a folder with everything in
+  it.
 - **A changed file:** asks before replacing it. The current version is
-  kept beside it as `name~` (or moved to the Trash; see the open
-  questions), so a restore can't lose today's work.
-- **Copied "like `cp -a`":**
-  - folders recursively
-  - symlinks as links
-  - the modification time, the access time, and the permissions
-  - the owner and group when running as root
-  - extended attributes and ACLs on macOS, where they hold Finder tags and
-    more
+  kept as a backup (below), so a restore can't lose today's work.
+- **A folder that exists on both sides** (tagged because things below it
+  differ) is merged, never replaced:
+  - **Missing entries below it** are copied back. This is the default, and
+    the main use.
+  - **Changed files below it** are replaced only if the confirmation's
+    "also replace N changed files" is chosen, each with its backup.
+  - **New files below it are never removed.**
+  - **The folder's own times and permissions** aren't changed. Folders the
+    restore creates get the snapshot's.
+- **The confirmation** lists the counts for each of these before anything
+  is copied.
+- **What's kept** (the contract, rather than "like `cp -a`"):
+  - folders recursively, and symlinks as links (their target text)
+  - the modification time, the access time, and the mode bits
+  - the owner and group when running as root; otherwise the files belong
+    to whoever restores them, as with `cp -a` run by them
+  - extended attributes where the file system supports them (on macOS,
+    with Finder tags; over NFS 4.2 if the server allows), and ACLs on macOS.
+    One that can't be set is a warning, not an error.
   - a folder's times set last, after its contents
+- **Not kept,** and said so in `docs/reference.md`: hard links between
+  restored files (each becomes its own copy), holes in sparse files, SELinux
+  labels, and sockets, FIFOs and devices, which are skipped with a message.
 - **Errors** don't stop the rest; the end message counts them.
 - Nothing is ever written into a snapshot. They're read-only anyway.
+
+### Replacing a file safely
+
+NFS has no atomic swap of two files, and a backup must never overwrite an
+older backup:
+
+1. Copy the snapshot's version to a temporary name beside the file
+   (`.name.snapdiff-<random>`), and check that the copy succeeded.
+2. **Make the backup by hard-linking** the live file to `name~`. `link`
+   fails if the name exists, even over NFS, so nothing is overwritten. If
+   `name~` exists, use the next free numbered name, `name.~1~`, `name.~2~`,
+   …, as GNU `cp --backup=numbered` does.
+3. **Rename the temporary copy over the live name.** The rename is atomic,
+   so the live name always holds one whole version, and the old one lives
+   on as the backup.
+4. **If a step fails, undo the earlier ones:** remove the temporary copy,
+   and remove the backup link if it was made. The live file is untouched.
+
+If the file system doesn't allow hard links, the backup is made by
+renaming, after checking that the name is free. That leaves a moment
+where the live name is missing, and the confirmation says so.
 
 ## Settings
 
@@ -198,7 +272,8 @@ change each other's settings:
 - **Settings it would hold:**
   - which differences are shown (hide new files, hide permission-only
     changes)
-  - whether a restore keeps the replaced version as `name~`
+  - whether a restore keeps the replaced version as a backup
+  - `--no-walk`: don't walk below the folder on its own
   - the snapshot directory's name, `.snapshot` by default (some NetApp
     setups use `~snapshot`, or a renamed one)
   - colors (`--classic`)
@@ -225,23 +300,26 @@ and viewer. Copying with metadata is the same code the
 
 Each step gets its own commit:
 
-1. **The library split (shared with the gyst plan), and the `copy` module** with its tests (times,
-   permissions, symlinks, folders, partial copies removed on error).
+1. **The library split,** shared with the gyst plan.
 2. **snapdiff for NetApp, read-only:**
-   - finding `.snapshot`
+   - finding `.snapshot`, with each "nothing to pick" message
    - the snapshot picker
    - the one-level comparison: missing, changed and new
-   - summaries for folders below
-   - Esc
+   - the background walk, summaries for folders below, and Esc
    - its own settings file
-3. **Restore:** tags, confirmation, `copy`, replacing with the old version
-   kept.
-4. **Content compare on request,** and opening both versions in the viewer.
-5. **Packaging** in the release, a README line, and a section in
+
+   This tests the riskiest assumptions (finding snapshots, NFS speed, the
+   comparison rules) on a real NetApp before any code can write a file.
+3. **The `copy` module** with its tests: times, permissions, symlinks,
+   folders, extended attributes, and partial copies removed on error.
+4. **Restore:** tags, the confirmation, merging folders, and replacing with
+   a numbered backup.
+5. **Content compare on request,** and opening both versions in the viewer.
+6. **Packaging** in the release, a README line, and a section in
    `docs/reference.md`. The NetApp tool is complete here.
-6. **Secondary: Time Machine.** Listing local snapshots and backups,
+7. **Secondary: Time Machine.** Listing local snapshots and backups,
    mounting a local snapshot (and unmounting on exit), and the path mapping.
-   Done only if httm doesn't already serve, and only after step 5.
+   Done only if httm doesn't already serve, and only after step 6.
 
 ## Tests
 
@@ -252,11 +330,20 @@ Each step gets its own commit:
 - **Settings:** snapdiff reads and saves only its own file. `--no-config`
   ignores it. Saving keeps lines it doesn't manage, as lyst's does. It
   never touches lyst's file.
-- **Time Machine (step 6):** unit tests on the path mapping. Mounting is
+- **Time Machine (step 7):** unit tests on the path mapping. Mounting is
   checked by hand on this Mac, which has local snapshots.
 - **Restore:** missing files come back with their times and modes, a
-  replaced file leaves `name~`, and an error partway leaves no partial
-  file and the live file as it was.
+  replaced file leaves `name~`, a second replace leaves `name.~1~` and
+  doesn't touch `name~`, and an error partway leaves no partial file and
+  the live file as it was. A merged folder gets its missing files back,
+  keeps its new ones, and keeps its changed ones unless asked.
+- **Comparison rules:** whole-second times on one side match nanosecond
+  times on the other, a symlink with a new target is changed, and a FIFO
+  is listed but not restored.
+- **Snapshot discovery:** each "nothing to pick" case gives its own
+  message.
+- **Stable rows:** tags and the cursor stay on the same paths while the
+  walk fills in summaries.
 - **Unreadable folders:** one on either side is marked unreadable, the rest
   are still compared, and its files aren't listed as missing or new.
 - **Content compare:** the same bytes with different times reads "same
@@ -264,10 +351,12 @@ Each step gets its own commit:
 
 ## Risks
 
-- **NFS speed:** a `stat` per file on both sides. That's the reason for one
-  level at first, the background walk, and content only on request.
+- **NFS speed:** a `stat` per file on both sides. That's the reason the
+  first level shows before any walk, the walk below can be stopped or
+  turned off, and content is compared only on request.
 - **Visibility:** some NetApp volumes hide `.snapshot`, or turn off access
-  to it. The tool says so clearly instead of showing "no snapshots".
+  to it. The tool says which case it is (see [NetApp over NFS](#netapp-over-nfs))
+  instead of showing "no snapshots".
 - **No creation time:** NFSv3 and older Linux clients don't supply one.
   Never require it. A missing creation time must not affect the size and
   modification time comparison.
@@ -275,11 +364,10 @@ Each step gets its own commit:
   either side marks that row as unreadable, and the walk carries on. A live
   folder that can't be read must not make its files look missing, nor a
   snapshot folder make them look new.
-- **Replacing a file over NFS:** there's no atomic swap of two files. Copy to
-  a temporary name beside the file and check that the copy succeeded, then
-  rename the current version to `name~`, then rename the copy into place.
-  Never remove the live file first.
-- **macOS permissions (step 6):** mounting snapshots may need `sudo`, and
+- **Replacing a file over NFS:** there's no atomic swap of two files. See
+  [Replacing a file safely](#replacing-a-file-safely): never remove the
+  live file first, and never overwrite a backup.
+- **macOS permissions (step 7):** mounting snapshots may need `sudo`, and
   reading backups needs Full Disk Access for the terminal. Both should be
   explained in the tool's messages.
 - **The library split** churns every lyst module once. Do it in its own
@@ -290,8 +378,13 @@ Each step gets its own commit:
 - Is it read-only unless started with an option, like lyst's `--file-ops`?
   Restoring is the point of this tool, so the plan only asks for a
   confirmation each time. Say if you'd rather have the option.
-- When replacing a changed file, should the current version be kept as
-  `name~` (planned) or moved to the Trash?
-- A name for it: `snapdiff`, `lyst-snap`, or something else?
+- When replacing a changed file, should the current version be kept as a
+  numbered backup beside it (planned) or moved to the Trash? NFS volumes
+  usually have no Trash, so a backup beside it is the safer default.
+- A name for it: `snapdiff`, `lyst-snap`, or something else? NetApp already
+  has a product called SnapDiff (see [Existing tools](#existing-tools)), so
+  `snapdiff` would be confused with it in searches and docs. `lyst-snap`
+  avoids that. The name is used throughout this plan only until it's
+  decided.
 - Should lyst's browser get a key that opens snapdiff on the current
   directory?

@@ -48,15 +48,56 @@ other (a later step, if wanted).
   - It supports ZFS, btrfs and NILFS2 snapshots, Restic, and Time Machine.
     Time Machine needs its `equine` helper to mount the backups, with
     `sudo`.
-  - Its README doesn't mention NetApp or `.snapshot` directories.
-  - It's built around one file's versions across snapshots, not a whole
-    directory against one snapshot with size and time changes.
+  - It doesn't support NetApp. It's built around one file's versions across
+    snapshots, not a whole directory against one snapshot with size and time
+    changes. See [Why not modify httm](#why-not-modify-httm).
   - **Try it on the Mac before step 6.** If it covers Time Machine well
-    enough, step 6 can be dropped.
+    enough, step 6 can be dropped. Use a release, and don't restore with
+    master (see below).
 - **`tmutil compare`** (macOS) compares Time Machine backups with each
   other or with the disk. It's text output only, and needs root.
 - **NetApp SnapDiff** compares two snapshots on the storage system. It's
   meant for backup software, not people at an NFS client.
+
+### Why not modify httm
+
+From reading its source in December 2026 (master at `ecf6ddb`, just after
+0.51.1). It wasn't built or run against a NetApp.
+
+**NetApp support alone would be a small patch,** because httm already handles
+ZFS and btrfs snapshots on network mounts. It would need to:
+
+- look for `.snapshot`. It checks only for `.zfs/snapshot` and `.snapshots`,
+  and only at the mount's root.
+- accept `nfs4` as a mount type on Linux. It matches only `nfs`.
+- stop requiring a creation time (see Risks). Without one it drops the size
+  and modification time too, so different versions look the same.
+- map `.snapshot` paths back to live ones. When several files are restored to
+  their original places, only ZFS paths are mapped.
+- carry on after "permission denied" inside a snapshot, which now ends the
+  program.
+
+**The comparison would be a new mode:**
+
+- It has no list of changed and new files, and no summary for each folder.
+- `--deleted` combines all snapshots instead of using one.
+- A restore to the original place overwrites the file. Its safety snapshot is
+  ZFS only.
+- Asked for something similar for directories
+  ([issue 149](https://github.com/kimono-koans/httm/issues/149)), the author
+  called reading everything below a folder "time expensive" and suggested
+  existing options. A compare mode might not be accepted, leaving a fork.
+
+**So snapdiff is still its own program.** httm is MPL-2.0 and lyst is MIT: they
+can be combined, but copied files stay under the MPL. Borrow ideas, not code.
+Patching httm is only worth it for one file's history across all snapshots,
+which this plan doesn't cover.
+
+**Don't test restores with that version of master.** Its new atomic swap, added
+after 0.51.1, appears to lose data where the swap isn't supported, which
+includes NFS and macOS. When the swap fails, it deletes the restored copy, then
+the live file, then tries to rename the deleted copy. Not yet reported to the
+author.
 
 ## Where snapshots are
 
@@ -215,7 +256,9 @@ Each step gets its own commit:
   checked by hand on this Mac, which has local snapshots.
 - **Restore:** missing files come back with their times and modes, a
   replaced file leaves `name~`, and an error partway leaves no partial
-  file.
+  file and the live file as it was.
+- **Unreadable folders:** one on either side is marked unreadable, the rest
+  are still compared, and its files aren't listed as missing or new.
 - **Content compare:** the same bytes with different times reads "same
   content".
 
@@ -225,6 +268,17 @@ Each step gets its own commit:
   level at first, the background walk, and content only on request.
 - **Visibility:** some NetApp volumes hide `.snapshot`, or turn off access
   to it. The tool says so clearly instead of showing "no snapshots".
+- **No creation time:** NFSv3 and older Linux clients don't supply one.
+  Never require it. A missing creation time must not affect the size and
+  modification time comparison.
+- **Unreadable folders:** likely on a shared volume. "Permission denied" on
+  either side marks that row as unreadable, and the walk carries on. A live
+  folder that can't be read must not make its files look missing, nor a
+  snapshot folder make them look new.
+- **Replacing a file over NFS:** there's no atomic swap of two files. Copy to
+  a temporary name beside the file and check that the copy succeeded, then
+  rename the current version to `name~`, then rename the copy into place.
+  Never remove the live file first.
 - **macOS permissions (step 6):** mounting snapshots may need `sudo`, and
   reading backups needs Full Disk Access for the terminal. Both should be
   explained in the tool's messages.

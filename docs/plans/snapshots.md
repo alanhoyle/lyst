@@ -114,6 +114,17 @@ author.
   up to the nearest ancestor that has one, and add the rest of the path.
 - **The snapshot's time:** the name's date when it has one, else the
   snapshot directory's modification time. Sort newest first.
+- **The picker shows what each snapshot would find,** so the right one is
+  easy to spot: for each snapshot, how many files and folders are missing
+  here, changed and new, at this folder's level only.
+  - It's the same one-level comparison as the main screen, without walking
+    below. That's one `readdir` and one `lstat` per entry for each
+    snapshot.
+  - It's counted in the background from the newest snapshot down, with
+    `…` until a snapshot is counted. Esc stops it, and picking one stops it
+    too.
+  - A snapshot taken before this folder existed says so instead of
+    counting.
 - **When there's nothing to pick,** say which of these it is, since each has
   a different fix:
   - **No `.snapshot`** here or in any folder above, up to the mount point:
@@ -303,7 +314,7 @@ Each step gets its own commit:
 1. **The library split,** shared with the gyst plan.
 2. **snapdiff for NetApp, read-only:**
    - finding `.snapshot`, with each "nothing to pick" message
-   - the snapshot picker
+   - the snapshot picker, with each snapshot's counts for this level
    - the one-level comparison: missing, changed and new
    - the background walk, summaries for folders below, and Esc
    - its own settings file

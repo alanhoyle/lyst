@@ -16,17 +16,38 @@ gyst is a desktop app for macOS, Linux and Windows, built with
 [egui](https://github.com/emilk/egui) (eframe). Its first version has:
 
 - **A browser window:** a file list with a preview beside it, like lyst's
-  browser with `P`:
+  browser with `P`, and the parent folder's column left of the list when
+  the window is wide enough (three columns, as in lyst):
   - sort, hidden files, find by name below a folder, tags
   - a path bar
   - back and up
 - **A viewer:** for any file the browser opens, or opened from the command
   line, by drag and drop, or with Open With.
+  - **Tabs:** a viewer window holds several files, one tab each.
+    Opening a file adds a tab to the frontmost viewer window (a setting
+    opens a new window instead). Cmd/Ctrl-W closes a tab, Ctrl-Tab and
+    Ctrl-Shift-Tab move between them, and a tab dragged out of the tab
+    bar becomes its own window. Each tab keeps its own place, search,
+    filter and sort.
   - **Text:** syntax highlighting, wrap, line numbers, hex.
   - **Formats:** tables, archives and comics, data files, RTF, JSON and
     XML, compressed files and pictures, all as lyst shows them.
   - **Search and filter:** search with regular expressions, `&`-style
     filtering, and sorting a table by a column.
+  - **Column summary:** a side panel for the table column that's
+    selected (clicked or moved to). It shows the column's type
+    (integer, number, date or text), how many cells are empty and how
+    many values are distinct, then by type:
+    - **numbers:** min, max, mean and median, with a histogram
+    - **text:** the most common values, with their counts
+    - **dates:** the earliest and latest
+
+    It counts the rows shown, so it follows the filter. It's worked out
+    in the background (a `job`, cancelled when the column or filter
+    changes), with "…" until it's done. Large tables are counted in full
+    up to the sort limit (5 million rows); past that it says it counted
+    only the first 5 million. The counting goes in `lyst-core`, so lyst
+    could show it later too.
   - **Huge files:** opened at once.
 - **The same keys as lyst** where they make sense, plus the mouse, menus,
   and the usual shortcuts (Cmd/Ctrl-F, Cmd/Ctrl-O, Cmd/Ctrl-W).
@@ -35,7 +56,6 @@ Not in the first version:
 - copy, move and delete (the [file operations plan](file-operations.md)
   comes later, off by default as in lyst)
 - editing files
-- tabs
 - the snapshot tool
 - follow mode
 
@@ -62,6 +82,8 @@ use:
   `compress`, `archive`, `comic`, `data/*`, `table`, `rtf`, `reformat`,
   `search`, `rows` (filter and sort), `job`, `findfiles`, `usage`,
   `owners`, `paths`, `history` and `settings`.
+- **New in the library:** `summary`, the column summary's counting, with
+  its own tests.
 - **Needs untangling first:**
   - **Loading:** `special`, `load_head`, `auto_reformat`, `rtf_document`
     and `data_document` live in `app.rs`. Move them to a `load` module.
@@ -101,6 +123,7 @@ and the same code as lyst's, but holds its own options:
 - theme
 - wrap
 - preview on or off
+- open files in tabs or new windows
 
 It never writes lyst's file.
 
@@ -116,10 +139,13 @@ Each step gets its own commit, and lyst's tests pass after each:
    - wrap, line numbers, hex
    - go to line
    - opening from the command line and by drag and drop
+   - tabs: opening into a tab, closing, switching, and dragging one out
+     into its own window
 3. **Search and filter:** a find bar with regex and history, matches
    highlighted, `&`-style filtering, and the status line.
 4. **Everything lyst converts:**
    - tables, with a pinned header, column widths and sorting
+   - the column summary panel, with `summary` in `lyst-core`
    - archive listings, with Enter opening a file inside
    - comics, turning pages
    - data files, RTF, JSON and XML
@@ -128,6 +154,7 @@ Each step gets its own commit, and lyst's tests pass after each:
 6. **The browser window:**
    - the list, with sorting and hidden files
    - the preview pane, on a background thread like lyst's `preview::Loader`
+   - the parent folder's column when the window is wide enough
    - find by name below a folder
    - tags
    - a path bar, back and up
@@ -140,7 +167,8 @@ Each step gets its own commit, and lyst's tests pass after each:
 ## Tests
 
 - **lyst-core:** keeps all of lyst's tests that aren't about the terminal,
-  moved with their modules.
+  moved with their modules. `summary` gets its own: each type detected,
+  empty cells, a filter changing the counts, and the row limit.
 - **gyst's view logic** (what rows are visible, what's selected, what a key
   does) is kept out of the drawing code and tested like lyst's `App`,
   without a window.
@@ -169,3 +197,5 @@ Each step gets its own commit, and lyst's tests pass after each:
 - Should the two apps share a theme, or does gyst follow the system's light
   or dark mode by default?
 - Should lyst get a key (or `--gui`) that opens the current file in gyst?
+- Should the column summary come to lyst too, say as a key that shows it
+  in a pop-up?

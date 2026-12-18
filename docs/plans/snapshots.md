@@ -212,12 +212,12 @@ The tool reuses lyst's terminal drawing, file list, prompts, settings code
 and viewer. Copying with metadata is the same code the
 [file operations plan](file-operations.md) needs. So:
 
-1. **Make lyst a library plus a binary.** Move the modules into `src/lib.rs`
-   (the crate becomes a `lib` with `pub` modules) and keep `src/main.rs`
-   as the lyst binary. This is mechanical, but touches every `mod` line.
-2. **Add the second binary** as `src/bin/snapdiff.rs` in the same package,
-   or as a workspace member if its dependencies grow. One package keeps
-   CI and the release simple: the release packages both binaries.
+1. **Make lyst a library plus apps,** in a Cargo workspace:
+   `crates/lyst-core` (the library), `crates/lyst` (the terminal app) and
+   `crates/snapdiff`. The [gyst plan](gyst.md) describes the same split
+   and what it untangles. Whichever plan starts first does it, once.
+2. **snapdiff** depends on `lyst-core`. The release builds and packages it
+   with lyst.
 3. **A shared `copy` module** for copying with metadata, written once and
    tested once, used by both the browser's C/M and snapdiff's restore.
 
@@ -225,7 +225,7 @@ and viewer. Copying with metadata is the same code the
 
 Each step gets its own commit:
 
-1. **The library split, and the `copy` module** with its tests (times,
+1. **The library split (shared with the gyst plan), and the `copy` module** with its tests (times,
    permissions, symlinks, folders, partial copies removed on error).
 2. **snapdiff for NetApp, read-only:**
    - finding `.snapshot`

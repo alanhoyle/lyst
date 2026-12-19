@@ -1,8 +1,8 @@
 //! File loading and line indexing.
 
 use memmap2::Mmap;
-use std::fs::File;
 use std::borrow::Cow;
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -51,13 +51,20 @@ impl Data {
     /// Hands `f` bytes `range` (cut to the length) in pieces, each with
     /// its offset, until it says it's done: in one piece if they're in one
     /// place, otherwise a bgzip block at a time, kept if `keep`.
-    fn walk(&self, range: std::ops::Range<usize>, keep: bool, mut f: impl FnMut(usize, &[u8]) -> bool) {
+    fn walk(
+        &self,
+        range: std::ops::Range<usize>,
+        keep: bool,
+        mut f: impl FnMut(usize, &[u8]) -> bool,
+    ) {
         let end = range.end.min(self.len());
         let mut at = range.start.min(end);
         match self {
             Data::Bgzf(g) => {
                 while at < end {
-                    let Some((start, text)) = g.block_at(at, keep) else { return };
+                    let Some((start, text)) = g.block_at(at, keep) else {
+                        return;
+                    };
                     let stop = (end - start).min(text.len());
                     if f(at, &text[at - start..stop]) {
                         return;
@@ -269,7 +276,11 @@ impl Document {
         d.data = Data::Shared(t.text.clone());
         d.index = LineIndex::new();
         d.index_start();
-        d.table = Some((t.format.unwrap_or_else(|| crate::table::Format::data(t.label)), t.about.clone()));
+        d.table = Some((
+            t.format
+                .unwrap_or_else(|| crate::table::Format::data(t.label)),
+            t.about.clone(),
+        ));
         d.note = t.note.clone();
         d
     }
@@ -294,11 +305,18 @@ impl Document {
 
     /// Bytes `start..start + len` of the file at `path`, as a document of
     /// their own (a file inside a tar). It isn't reloaded or followed.
-    pub fn open_range(name: impl Into<String>, path: &Path, start: u64, len: u64) -> io::Result<Self> {
+    pub fn open_range(
+        name: impl Into<String>,
+        path: &Path,
+        start: u64,
+        len: u64,
+    ) -> io::Result<Self> {
         let mut f = File::open(path)?;
         let file_len = f.metadata()?.len();
         let end = start.checked_add(len).filter(|&e| e <= file_len);
-        let end = end.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "the archive is cut short"))?;
+        let end = end.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "the archive is cut short")
+        })?;
         let data = if len < MAP_THRESHOLD.max(1 << 20) {
             // Small files are simply read.
             use std::io::Seek;
@@ -311,7 +329,20 @@ impl Document {
             let m = unsafe { Mmap::map(&f)? };
             Data::MappedRange(m, start as usize..end as usize)
         };
-        let mut d = Document { name: name.into(), filter: None, archive: None, table: None, note: None, compressed: None, path: None, data, index: LineIndex::new(), stamp: None, converted: None, reformatted: None };
+        let mut d = Document {
+            name: name.into(),
+            filter: None,
+            archive: None,
+            table: None,
+            note: None,
+            compressed: None,
+            path: None,
+            data,
+            index: LineIndex::new(),
+            stamp: None,
+            converted: None,
+            reformatted: None,
+        };
         d.index_start();
         Ok(d)
     }
@@ -419,7 +450,13 @@ impl Document {
     /// place, and doesn't need the lines counted.
     pub fn each_line(&self, mut f: impl FnMut(usize, &[u8]) -> bool) {
         let len = self.len();
-        let strip = |t: &[u8]| -> usize { if t.last() == Some(&b'\r') { t.len() - 1 } else { t.len() } };
+        let strip = |t: &[u8]| -> usize {
+            if t.last() == Some(&b'\r') {
+                t.len() - 1
+            } else {
+                t.len()
+            }
+        };
         // A line begun in one piece and ended in a later one.
         let mut carry: Vec<u8> = Vec::new();
         let mut i = 0;
@@ -460,7 +497,9 @@ impl Document {
         if i + 1 < self.index.count {
             return self.index.start(&self.data, i + 1);
         }
-        self.data.nth_break(self.line_start(i), 0).map_or(self.len(), |p| p + 1)
+        self.data
+            .nth_break(self.line_start(i), 0)
+            .map_or(self.len(), |p| p + 1)
     }
 
     /// Index of the line containing byte `off`. Past the lines counted so
@@ -517,7 +556,11 @@ impl Document {
         // the same first lines, starting at the same places.
         let old = std::mem::replace(&mut self.index, LineIndex::new());
         let prefix = self.index.extend(&self.data, usize::MAX, Some(old.count));
-        Ok(if same_ends && prefix == Some(old.hash) { Reload::Appended } else { Reload::Replaced })
+        Ok(if same_ends && prefix == Some(old.hash) {
+            Reload::Appended
+        } else {
+            Reload::Replaced
+        })
     }
 
     /// Counts the lines in the first `FIRST` bytes: all of a small
@@ -623,7 +666,11 @@ impl LineIndex {
     /// Where line `i` starts.
     fn start(&self, data: &Data, i: usize) -> usize {
         if i + 1 >= self.count {
-            return if i + 1 == self.count { self.last } else { data.len() };
+            return if i + 1 == self.count {
+                self.last
+            } else {
+                data.len()
+            };
         }
         let mark = i / STRIDE * STRIDE;
         let (line, pos) = match self.cursor.get() {
@@ -734,12 +781,22 @@ mod tests {
         assert_eq!(d.line_count(), 3);
         assert_eq!(&*d.line(0).1, b"");
         assert_eq!(&*d.line(1).1, b"");
-        assert_eq!(&*d.line(2).1, b"\rx", "only a CR right before LF is stripped");
+        assert_eq!(
+            &*d.line(2).1,
+            b"\rx",
+            "only a CR right before LF is stripped"
+        );
     }
 
     /// Every line's start, found the simple way.
     fn all_starts(data: &[u8]) -> Vec<usize> {
-        std::iter::once(0).chain(memchr::memchr_iter(b'\n', data).map(|p| p + 1).filter(|&s| s < data.len())).collect()
+        std::iter::once(0)
+            .chain(
+                memchr::memchr_iter(b'\n', data)
+                    .map(|p| p + 1)
+                    .filter(|&s| s < data.len()),
+            )
+            .collect()
     }
 
     /// Lines of 0 to 9 characters, some ending in CRLF and some empty, over
@@ -762,8 +819,19 @@ mod tests {
         let starts = all_starts(data);
         assert_eq!(d.line_count(), starts.len());
         let expect = |i: usize| {
-            let end = starts.get(i + 1).map_or(if data.last() == Some(&b'\n') { data.len() - 1 } else { data.len() }, |&n| n - 1);
-            let end = if end > starts[i] && data[end - 1] == b'\r' { end - 1 } else { end };
+            let end = starts.get(i + 1).map_or(
+                if data.last() == Some(&b'\n') {
+                    data.len() - 1
+                } else {
+                    data.len()
+                },
+                |&n| n - 1,
+            );
+            let end = if end > starts[i] && data[end - 1] == b'\r' {
+                end - 1
+            } else {
+                end
+            };
             (starts[i], &data[starts[i]..end])
         };
         // In order, backwards, and jumping about.
@@ -772,7 +840,11 @@ mod tests {
         for i in (0..n).chain((0..n).rev()).chain(jumps) {
             assert_eq!((d.line(i).0, &*d.line(i).1), expect(i), "line {i}");
             assert_eq!(d.line_start(i), starts[i], "start of line {i}");
-            assert_eq!(d.line_end(i), starts.get(i + 1).copied().unwrap_or(data.len()), "end of line {i}");
+            assert_eq!(
+                d.line_end(i),
+                starts.get(i + 1).copied().unwrap_or(data.len()),
+                "end of line {i}"
+            );
         }
         let mut seen = Vec::new();
         d.each_line(|i, text| {
@@ -790,7 +862,11 @@ mod tests {
         });
         assert_eq!(first, 1, "stops when told");
         for off in (0..=data.len() + 2).step_by(3) {
-            assert_eq!(d.line_of_offset(off), starts.partition_point(|&s| s <= off) - 1, "line at byte {off}");
+            assert_eq!(
+                d.line_of_offset(off),
+                starts.partition_point(|&s| s <= off) - 1,
+                "line at byte {off}"
+            );
         }
     }
 
@@ -805,7 +881,10 @@ mod tests {
 
     fn bgzip_doc(text: &[u8], block: usize) -> Document {
         let packed = crate::bgzf::tests::bgzip(text, block);
-        Document::from_bgzf("t.gz", crate::bgzf::Bgzf::new(crate::bgzf::Packed::Owned(packed), &mut |_| false).unwrap())
+        Document::from_bgzf(
+            "t.gz",
+            crate::bgzf::Bgzf::new(crate::bgzf::Packed::Owned(packed), &mut |_| false).unwrap(),
+        )
     }
 
     #[test]
@@ -860,7 +939,12 @@ mod tests {
         let last = counted - 1;
         let end = memchr::memchr(b'\n', &text[starts[last]..]).unwrap() + starts[last];
         assert_eq!(d.line_end(last), end + 1);
-        assert_eq!(d.line(last).1, text[starts[last]..end].strip_suffix(b"\r").unwrap_or(&text[starts[last]..end]));
+        assert_eq!(
+            d.line(last).1,
+            text[starts[last]..end]
+                .strip_suffix(b"\r")
+                .unwrap_or(&text[starts[last]..end])
+        );
 
         // Counting on: to a line, to a byte, and stopped.
         assert!(d.index_lines(counted + 5000, &mut |_| false));
@@ -868,7 +952,10 @@ mod tests {
         assert!(!d.index_lines(usize::MAX, &mut |_| true), "stopped at once");
         let off = text.len() - 100;
         assert!(d.index_to(off, &mut |_| false));
-        assert_eq!(d.line_of_offset(off), starts.partition_point(|&s| s <= off) - 1);
+        assert_eq!(
+            d.line_of_offset(off),
+            starts.partition_point(|&s| s <= off) - 1
+        );
 
         // Bit by bit until done: then it's as if counted at once.
         while !d.index_for(std::time::Duration::from_millis(2)) {}
@@ -933,8 +1020,14 @@ mod tests {
     /// is noticed even within the file system's timestamp resolution.
     fn write(path: &Path, s: &str, tick: u64) {
         std::fs::write(path, s).unwrap();
-        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + tick);
-        File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+        let t =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + tick);
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
     }
 
     #[test]
@@ -965,7 +1058,8 @@ mod tests {
 
     #[test]
     fn reload_notices_rewrites_that_keep_or_grow_the_size() {
-        let path = std::env::temp_dir().join(format!("lyst-doc-rewrite-{}.txt", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("lyst-doc-rewrite-{}.txt", std::process::id()));
         write(&path, "one\ntwo\n", 0);
         let mut d = Document::open(&path).unwrap();
 

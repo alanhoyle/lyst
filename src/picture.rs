@@ -65,7 +65,9 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded, String> {
     decode_from(ImageReader::new(std::io::Cursor::new(bytes)))
 }
 
-fn decode_from<R: std::io::BufRead + std::io::Seek>(reader: ImageReader<R>) -> Result<Decoded, String> {
+fn decode_from<R: std::io::BufRead + std::io::Seek>(
+    reader: ImageReader<R>,
+) -> Result<Decoded, String> {
     let mut reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_ALLOC);
@@ -96,7 +98,10 @@ impl Decoded {
 fn fit(img: &DynamicImage, cols: usize, rows: usize) -> Picture {
     let size = (img.width(), img.height());
     let (max_w, max_h) = (cols.max(1) as u32, (rows.max(1) * 2) as u32);
-    let (max_w, max_h) = (max_w.min(size.0.saturating_mul(2)).max(1), max_h.min(size.1.saturating_mul(2)).max(1));
+    let (max_w, max_h) = (
+        max_w.min(size.0.saturating_mul(2)).max(1),
+        max_h.min(size.1.saturating_mul(2)).max(1),
+    );
     let small = img.resize(max_w, max_h, FilterType::Triangle).to_rgba8();
     let (w, h) = small.dimensions();
     let pixel = |x: u32, y: u32| -> Pixel {
@@ -106,7 +111,13 @@ fn fit(img: &DynamicImage, cols: usize, rows: usize) -> Picture {
         let [r, g, b, a] = small.get_pixel(x, y).0;
         (a >= 128).then_some([r, g, b])
     };
-    let rows = (0..h.div_ceil(2)).map(|cy| (0..w).map(|x| (pixel(x, cy * 2), pixel(x, cy * 2 + 1))).collect()).collect();
+    let rows = (0..h.div_ceil(2))
+        .map(|cy| {
+            (0..w)
+                .map(|x| (pixel(x, cy * 2), pixel(x, cy * 2 + 1)))
+                .collect()
+        })
+        .collect();
     Picture { size, rows }
 }
 
@@ -135,7 +146,10 @@ const KITTY_ID: u32 = 1_597_431;
 /// only on a real terminal (not in tests). `LYST_GRAPHICS=off` keeps the
 /// half blocks.
 pub fn allow_graphics() {
-    ALLOWED.store(std::env::var_os("LYST_GRAPHICS").is_none_or(|v| v != "off"), Ordering::Relaxed);
+    ALLOWED.store(
+        std::env::var_os("LYST_GRAPHICS").is_none_or(|v| v != "off"),
+        Ordering::Relaxed,
+    );
 }
 
 /// The image protocol the terminal speaks, if any. Asked once, the first
@@ -150,7 +164,9 @@ pub fn graphics() -> Option<Graphics> {
         return None;
     }
     *DETECTED.get_or_init(|| {
-        if std::env::var_os("TMUX").is_some() || std::env::var("TERM").is_ok_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
+        if std::env::var_os("TMUX").is_some()
+            || std::env::var("TERM").is_ok_and(|t| t.starts_with("screen") || t.starts_with("tmux"))
+        {
             None
         } else if speaks_iterm(|name| std::env::var(name).ok()) {
             Some(Graphics::Iterm)
@@ -166,9 +182,12 @@ pub fn graphics() -> Option<Graphics> {
 /// what it says it is. ssh can pass `LC_TERMINAL` on, but not
 /// `TERM_PROGRAM`. Konsole sets neither, only a variable of its own.
 fn speaks_iterm(var: impl Fn(&str) -> Option<String>) -> bool {
-    let named = |name, known: &[&str]| var(name).is_some_and(|v| known.iter().any(|k| v.contains(k)));
-    named("TERM_PROGRAM", &["iTerm", "WezTerm", "mintty", "rio", "WarpTerminal"])
-        || named("LC_TERMINAL", &["iTerm", "WezTerm", "mintty", "rio"])
+    let named =
+        |name, known: &[&str]| var(name).is_some_and(|v| known.iter().any(|k| v.contains(k)));
+    named(
+        "TERM_PROGRAM",
+        &["iTerm", "WezTerm", "mintty", "rio", "WarpTerminal"],
+    ) || named("LC_TERMINAL", &["iTerm", "WezTerm", "mintty", "rio"])
         || var("KONSOLE_VERSION").is_some_and(|v| !v.is_empty())
 }
 
@@ -198,7 +217,11 @@ fn kitty_supported() -> bool {
 /// second question, so that answer alone means no. One that answers
 /// neither in time is taken not to.
 #[cfg(unix)]
-fn ask_kitty(tty: std::os::fd::BorrowedFd, out: &mut impl std::io::Write, wait: std::time::Duration) -> bool {
+fn ask_kitty(
+    tty: std::os::fd::BorrowedFd,
+    out: &mut impl std::io::Write,
+    wait: std::time::Duration,
+) -> bool {
     use std::os::fd::AsRawFd;
     const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
     if out.write_all(QUERY).and_then(|()| out.flush()).is_err() {
@@ -207,7 +230,10 @@ fn ask_kitty(tty: std::os::fd::BorrowedFd, out: &mut impl std::io::Write, wait: 
     let give_up = std::time::Instant::now() + wait;
     let mut answer = Vec::new();
     while !answered(&answer) {
-        if !readable(tty, give_up.saturating_duration_since(std::time::Instant::now())) {
+        if !readable(
+            tty,
+            give_up.saturating_duration_since(std::time::Instant::now()),
+        ) {
             return false;
         }
         // One at a time, to leave what's typed after the answer alone.
@@ -227,8 +253,14 @@ fn ask_kitty(tty: std::os::fd::BorrowedFd, out: &mut impl std::io::Write, wait: 
 /// `ESC [ ? 62 ; 4 c`. Keys typed meanwhile may come before it.
 #[cfg(unix)]
 fn answered(bytes: &[u8]) -> bool {
-    let Some((b'c', rest)) = bytes.split_last() else { return false };
-    let numbers = rest.iter().rev().take_while(|b| b.is_ascii_digit() || **b == b';').count();
+    let Some((b'c', rest)) = bytes.split_last() else {
+        return false;
+    };
+    let numbers = rest
+        .iter()
+        .rev()
+        .take_while(|b| b.is_ascii_digit() || **b == b';')
+        .count();
     rest[..rest.len() - numbers].ends_with(b"\x1b[?")
 }
 
@@ -244,17 +276,27 @@ fn readable(fd: std::os::fd::BorrowedFd, wait: std::time::Duration) -> bool {
     }
     loop {
         let left = give_up.saturating_duration_since(std::time::Instant::now());
-        let mut time = libc::timeval { tv_sec: left.as_secs() as _, tv_usec: left.subsec_micros() as _ };
+        let mut time = libc::timeval {
+            tv_sec: left.as_secs() as _,
+            tv_usec: left.subsec_micros() as _,
+        };
         // SAFETY: the set is zeroed (empty) before use, and `fd` fits in it.
         let n = unsafe {
             let mut set: libc::fd_set = std::mem::zeroed();
             libc::FD_SET(fd, &mut set);
-            libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut time)
+            libc::select(
+                fd + 1,
+                &mut set,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut time,
+            )
         };
         match n {
             1.. => return true,
             // A resize, say, interrupts it.
-            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted && !left.is_zero() => {}
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                && !left.is_zero() => {}
             _ => return false,
         }
     }
@@ -263,7 +305,12 @@ fn readable(fd: std::os::fd::BorrowedFd, wait: std::time::Duration) -> bool {
 /// The size of a character cell in pixels, if the terminal says.
 pub fn cell_pixels() -> Option<(u32, u32)> {
     let s = crossterm::terminal::window_size().ok()?;
-    let (w, h, c, r) = (u32::from(s.width), u32::from(s.height), u32::from(s.columns), u32::from(s.rows));
+    let (w, h, c, r) = (
+        u32::from(s.width),
+        u32::from(s.height),
+        u32::from(s.columns),
+        u32::from(s.rows),
+    );
     (w >= c && h >= r && c > 0 && r > 0).then(|| (w / c, h / r))
 }
 
@@ -314,17 +361,35 @@ impl Decoded {
     /// The picture at full resolution, scaled to fit `cols` × `rows`
     /// cells of `cell` pixels (guessed when the terminal doesn't say),
     /// never bigger than its own size.
-    pub fn graphic(&self, g: Graphics, cols: usize, rows: usize, cell: Option<(u32, u32)>) -> Graphic {
+    pub fn graphic(
+        &self,
+        g: Graphics,
+        cols: usize,
+        rows: usize,
+        cell: Option<(u32, u32)>,
+    ) -> Graphic {
         let (cw, ch) = cell.unwrap_or((8, 16));
         let (cols, rows) = (cols.max(1) as u32, rows.max(1) as u32);
         let (iw, ih) = (self.img.width().max(1), self.img.height().max(1));
         // The decoded image may have been shrunk: don't grow it past the
         // file's own size.
         let grow = f64::from(self.size.0) / f64::from(iw);
-        let scale = (f64::from(cols * cw) / f64::from(iw)).min(f64::from(rows * ch) / f64::from(ih)).min(grow);
-        let (pw, ph) = (((f64::from(iw) * scale).round() as u32).max(1), ((f64::from(ih) * scale).round() as u32).max(1));
-        let cells = (pw.div_ceil(cw).clamp(1, cols) as usize, ph.div_ceil(ch).clamp(1, rows) as usize);
-        let img = if (pw, ph) == (iw, ih) { self.img.clone() } else { self.img.resize_exact(pw, ph, FilterType::CatmullRom) };
+        let scale = (f64::from(cols * cw) / f64::from(iw))
+            .min(f64::from(rows * ch) / f64::from(ih))
+            .min(grow);
+        let (pw, ph) = (
+            ((f64::from(iw) * scale).round() as u32).max(1),
+            ((f64::from(ih) * scale).round() as u32).max(1),
+        );
+        let cells = (
+            pw.div_ceil(cw).clamp(1, cols) as usize,
+            ph.div_ceil(ch).clamp(1, rows) as usize,
+        );
+        let img = if (pw, ph) == (iw, ih) {
+            self.img.clone()
+        } else {
+            self.img.resize_exact(pw, ph, FilterType::CatmullRom)
+        };
         let png = encode_png(&img);
         let escape = match g {
             Graphics::Kitty => kitty(&png, cell.is_none().then_some(cells)),
@@ -338,8 +403,13 @@ impl Decoded {
 fn encode_png(img: &DynamicImage) -> Vec<u8> {
     use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
     let mut png = Vec::new();
-    let encoder = PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive);
-    let result = if img.color().has_alpha() { img.to_rgba8().write_with_encoder(encoder) } else { img.to_rgb8().write_with_encoder(encoder) };
+    let encoder =
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive);
+    let result = if img.color().has_alpha() {
+        img.to_rgba8().write_with_encoder(encoder)
+    } else {
+        img.to_rgb8().write_with_encoder(encoder)
+    };
     result.map(|()| png).unwrap_or_default()
 }
 
@@ -392,7 +462,12 @@ impl Picture {
 /// Paints a row of a picture's cells on `p`: the top pixel in the
 /// foreground of `▀`, the bottom one behind it. Transparent pixels show
 /// `blank`.
-pub(crate) fn paint(p: &mut crate::app::Painter, row: &[(Pixel, Pixel)], truecolor: bool, blank: Color) {
+pub(crate) fn paint(
+    p: &mut crate::app::Painter,
+    row: &[(Pixel, Pixel)],
+    truecolor: bool,
+    blank: Color,
+) {
     let color = |px: Pixel| px.map_or(blank, |c| color(c, truecolor));
     for &(top, bottom) in row {
         let (ch, fg, bg) = match (top, bottom) {
@@ -437,7 +512,12 @@ pub fn color([r, g, b]: [u8; 3], truecolor: bool) -> Color {
     let gray_i = ((u16::from(r) + u16::from(g) + u16::from(b)) / 3).saturating_sub(8) / 10;
     let gray_i = gray_i.min(23) as u8;
     let gray = 8 + gray_i * 10;
-    let dist = |c: [u8; 3]| c.iter().zip([r, g, b]).map(|(&a, b)| u32::from(a.abs_diff(b)).pow(2)).sum::<u32>();
+    let dist = |c: [u8; 3]| {
+        c.iter()
+            .zip([r, g, b])
+            .map(|(&a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum::<u32>()
+    };
     if dist([gray; 3]) < dist(cube) {
         Color::AnsiValue(232 + gray_i)
     } else {
@@ -453,7 +533,13 @@ mod tests {
     #[test]
     fn images_fit_their_cells_two_pixels_a_cell_down() {
         // 40 × 20 pixels, the top half red, the bottom half see-through.
-        let img = RgbaImage::from_fn(40, 20, |_, y| if y < 10 { Rgba([255, 0, 0, 255]) } else { Rgba([0, 0, 0, 0]) });
+        let img = RgbaImage::from_fn(40, 20, |_, y| {
+            if y < 10 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
         let p = fit(&DynamicImage::ImageRgba8(img), 20, 20);
         // Halved to fit 20 columns: 20 × 10 pixels, in 5 rows of cells.
         assert_eq!(p.size, (40, 20));
@@ -475,7 +561,8 @@ mod tests {
 
     #[test]
     fn iterm_s_protocol_goes_by_the_terminal_s_name() {
-        let speaks = |name: &str, value: &str| speaks_iterm(|n| (n == name).then(|| value.to_string()));
+        let speaks =
+            |name: &str, value: &str| speaks_iterm(|n| (n == name).then(|| value.to_string()));
         for t in ["iTerm.app", "WezTerm", "mintty", "rio", "WarpTerminal"] {
             assert!(speaks("TERM_PROGRAM", t), "{t}");
         }
@@ -504,47 +591,92 @@ mod tests {
         };
         assert_eq!(ask(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;c", 5000), (true, vec![]));
         // Keys typed before, between and after: the last are kept.
-        assert_eq!(ask(b"jc\x1b_Gi=31;OK\x1b\\\x1b[Ac\x1b[?62;52;cjk", 5000), (true, b"jk".to_vec()));
+        assert_eq!(
+            ask(b"jc\x1b_Gi=31;OK\x1b\\\x1b[Ac\x1b[?62;52;cjk", 5000),
+            (true, b"jk".to_vec())
+        );
         // Terminals without it: only the second answer, or an error.
         assert_eq!(ask(b"\x1b[?1;2c", 5000), (false, vec![]));
-        assert_eq!(ask(b"\x1b_Gi=31;EINVAL:no\x1b\\\x1b[?62c", 5000), (false, vec![]));
+        assert_eq!(
+            ask(b"\x1b_Gi=31;EINVAL:no\x1b\\\x1b[?62c", 5000),
+            (false, vec![])
+        );
         // No answer, or half of one: it doesn't wait forever.
         let start = Instant::now();
         assert!(!ask(b"", 50).0 && !ask(b"\x1b_Gi=31;OK\x1b\\\x1b[?6", 50).0);
-        assert!(start.elapsed() >= Duration::from_millis(100) && start.elapsed() < Duration::from_secs(5));
+        assert!(
+            start.elapsed() >= Duration::from_millis(100)
+                && start.elapsed() < Duration::from_secs(5)
+        );
         // The terminal is gone.
         let (terminal, keys) = UnixStream::pair().unwrap();
         drop(terminal);
-        assert!(!ask_kitty(keys.as_fd(), &mut Vec::new(), Duration::from_secs(5)));
+        assert!(!ask_kitty(
+            keys.as_fd(),
+            &mut Vec::new(),
+            Duration::from_secs(5)
+        ));
     }
 
     #[test]
     fn graphics_fit_the_text_area_in_whole_cells() {
         // 400 × 100 pixels, in cells of 10 × 20 pixels.
-        let decoded = Decoded { img: DynamicImage::ImageRgb8(image::RgbImage::new(400, 100)), size: (400, 100) };
+        let decoded = Decoded {
+            img: DynamicImage::ImageRgb8(image::RgbImage::new(400, 100)),
+            size: (400, 100),
+        };
         // Fits 20 columns: 200 × 50 pixels, 20 × 3 cells.
         let g = decoded.graphic(Graphics::Kitty, 20, 20, Some((10, 20)));
         assert_eq!(g.cells, (20, 3));
         let s = String::from_utf8(g.escape).unwrap();
-        assert!(s.starts_with(&format!("\x1b_Ga=T,f=100,i={KITTY_ID},q=2,C=1,m=")) && s.ends_with("\x1b\\"));
+        assert!(
+            s.starts_with(&format!("\x1b_Ga=T,f=100,i={KITTY_ID},q=2,C=1,m="))
+                && s.ends_with("\x1b\\")
+        );
         // Never grown past its own size: 40 × 5 cells.
         let g = decoded.graphic(Graphics::Iterm, 200, 200, Some((10, 20)));
         assert_eq!(g.cells, (40, 5));
         let s = String::from_utf8(g.escape).unwrap();
-        assert!(s.starts_with("\x1b]1337;File=inline=1;") && s.contains(";width=40;height=5;") && s.ends_with('\x07'));
+        assert!(
+            s.starts_with("\x1b]1337;File=inline=1;")
+                && s.contains(";width=40;height=5;")
+                && s.ends_with('\x07')
+        );
         // Without the cell size, kitty is told how many cells to fill.
         let g = decoded.graphic(Graphics::Kitty, 20, 20, None);
-        assert!(String::from_utf8(g.escape).unwrap().contains(&format!(",c={},r={},", g.cells.0, g.cells.1)));
+        assert!(
+            String::from_utf8(g.escape)
+                .unwrap()
+                .contains(&format!(",c={},r={},", g.cells.0, g.cells.1))
+        );
 
         // A big picture goes in chunks of 4096 bytes.
-        let noise = image::RgbImage::from_fn(300, 300, |x, y| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]));
-        let decoded = Decoded { img: DynamicImage::ImageRgb8(noise), size: (300, 300) };
-        let s = String::from_utf8(decoded.graphic(Graphics::Kitty, 100, 100, Some((10, 20))).escape).unwrap();
+        let noise = image::RgbImage::from_fn(300, 300, |x, y| {
+            image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let decoded = Decoded {
+            img: DynamicImage::ImageRgb8(noise),
+            size: (300, 300),
+        };
+        let s = String::from_utf8(
+            decoded
+                .graphic(Graphics::Kitty, 100, 100, Some((10, 20)))
+                .escape,
+        )
+        .unwrap();
         let chunks: Vec<&str> = s.split("\x1b\\").filter(|c| !c.is_empty()).collect();
         assert!(chunks.len() > 2);
-        assert!(chunks[1..chunks.len() - 1].iter().all(|c| c.starts_with("\x1b_Gm=1;")));
+        assert!(
+            chunks[1..chunks.len() - 1]
+                .iter()
+                .all(|c| c.starts_with("\x1b_Gm=1;"))
+        );
         assert!(chunks.last().unwrap().starts_with("\x1b_Gm=0;"));
-        assert!(chunks.iter().all(|c| c.split_once(';').unwrap().1.len() <= 4096));
+        assert!(
+            chunks
+                .iter()
+                .all(|c| c.split_once(';').unwrap().1.len() <= 4096)
+        );
     }
 
     #[test]
@@ -553,7 +685,10 @@ mod tests {
         assert_eq!(color([255, 0, 0], false), Color::AnsiValue(196));
         assert_eq!(color([0, 0, 0], false), Color::AnsiValue(16));
         assert_eq!(color([128, 128, 128], false), Color::AnsiValue(244));
-        assert_eq!(color([95, 135, 175], false), Color::AnsiValue(16 + 36 + 12 + 3));
+        assert_eq!(
+            color([95, 135, 175], false),
+            Color::AnsiValue(16 + 36 + 12 + 3)
+        );
     }
 
     #[test]
@@ -561,7 +696,16 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg");
         let p = load(&path, 40, 10).unwrap();
         assert!(!p.rows.is_empty() && p.rows.len() <= 10 && p.rows[0].len() <= 40);
-        assert!(load(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/people.csv").as_path(), 40, 10).is_err());
+        assert!(
+            load(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("samples/people.csv")
+                    .as_path(),
+                40,
+                10
+            )
+            .is_err()
+        );
         assert!(is_image(&path) && !is_image(Path::new(env!("CARGO_MANIFEST_DIR"))));
     }
 }

@@ -66,10 +66,16 @@ impl Kind {
     pub fn describe(self) -> String {
         use crate::data::Kind as D;
         match self {
-            Kind::Data(D::Book(b)) => format!("{} workbook (its sheets listed; Enter opens one)", b.label()),
+            Kind::Data(D::Book(b)) => format!(
+                "{} workbook (its sheets listed; Enter opens one)",
+                b.label()
+            ),
             Kind::Data(D::Npz) => "npz file of NumPy arrays (listed; Enter opens one)".into(),
             Kind::Data(D::R) => "saved R objects (listed; Enter opens one)".into(),
-            k => format!("{} archive (its contents listed; Enter opens one)", k.label()),
+            k => format!(
+                "{} archive (its contents listed; Enter opens one)",
+                k.label()
+            ),
         }
     }
 }
@@ -88,7 +94,11 @@ impl<T: Read + Seek + Send> ReadSeek for T {}
 
 impl Origin {
     pub fn file(path: &Path) -> io::Result<Origin> {
-        Ok(Origin::File { path: path.to_path_buf(), start: 0, len: std::fs::metadata(path)?.len() })
+        Ok(Origin::File {
+            path: path.to_path_buf(),
+            start: 0,
+            len: std::fs::metadata(path)?.len(),
+        })
     }
 
     pub(crate) fn len(&self) -> u64 {
@@ -100,7 +110,11 @@ impl Origin {
 
     pub(crate) fn reader(&self) -> io::Result<Box<dyn ReadSeek + '_>> {
         Ok(match self {
-            Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(File::open(path)?, *start, *len)?)),
+            Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(
+                File::open(path)?,
+                *start,
+                *len,
+            )?)),
             Origin::Bytes(b) => Box::new(Cursor::new(&b[..])),
         })
     }
@@ -108,7 +122,11 @@ impl Origin {
     /// A reader that owns what it reads, for readers that keep it.
     pub(crate) fn owned_reader(&self) -> io::Result<Box<dyn ReadSeek>> {
         Ok(match self {
-            Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(File::open(path)?, *start, *len)?)),
+            Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(
+                File::open(path)?,
+                *start,
+                *len,
+            )?)),
             Origin::Bytes(b) => Box::new(Cursor::new(b.clone())),
         })
     }
@@ -125,7 +143,12 @@ struct Window {
 impl Window {
     fn new(mut file: File, start: u64, len: u64) -> io::Result<Window> {
         file.seek(SeekFrom::Start(start))?;
-        Ok(Window { file, start, len, pos: 0 })
+        Ok(Window {
+            file,
+            start,
+            len,
+            pos: 0,
+        })
     }
 }
 
@@ -201,7 +224,15 @@ pub struct Entry {
 impl Entry {
     /// A part of a data file, the `seq`th listed.
     pub(crate) fn part(name: &str, seq: usize) -> Entry {
-        Entry { name: name.into(), size: 0, is_dir: false, link: None, hard: false, seq, offset: None }
+        Entry {
+            name: name.into(),
+            size: 0,
+            is_dir: false,
+            link: None,
+            hard: false,
+            seq,
+            offset: None,
+        }
     }
 }
 
@@ -229,19 +260,29 @@ impl Index {
         let mut cur = e;
         for _ in 0..16 {
             let Some(target) = &cur.link else {
-                return if cur.is_dir { Err(format!("{} is a directory", cur.name)) } else { Ok(cur) };
+                return if cur.is_dir {
+                    Err(format!("{} is a directory", cur.name))
+                } else {
+                    Ok(cur)
+                };
             };
             let path = if cur.hard || target.starts_with('/') {
                 normalize(target)
             } else {
-                let parent = cur.name.trim_end_matches('/').rsplit_once('/').map_or("", |(p, _)| p);
+                let parent = cur
+                    .name
+                    .trim_end_matches('/')
+                    .rsplit_once('/')
+                    .map_or("", |(p, _)| p);
                 normalize(&format!("{parent}/{target}"))
             };
             cur = self
                 .entries
                 .iter()
                 .find(|x| normalize(&x.name) == path)
-                .ok_or_else(|| format!("{} links to {target}, which isn't in the archive", cur.name))?;
+                .ok_or_else(|| {
+                    format!("{} links to {target}, which isn't in the archive", cur.name)
+                })?;
         }
         Err(format!("{}: too many links", e.name))
     }
@@ -267,14 +308,21 @@ fn normalize(path: &str) -> String {
 /// at all is an error; one that breaks partway lists what came before,
 /// with a note.
 pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(Vec<u8>, Index)> {
-    let reader = Cancelable { inner: origin.reader()?, cancel };
+    let reader = Cancelable {
+        inner: origin.reader()?,
+        cancel,
+    };
     let mut out = Listing::default();
     let result = match kind {
         Kind::Zip => list_zip(reader, &mut out),
-        Kind::Tar => tar::Archive::new(reader).entries_with_seek().and_then(|es| list_tar(es, true, &mut out)),
+        Kind::Tar => tar::Archive::new(reader)
+            .entries_with_seek()
+            .and_then(|es| list_tar(es, true, &mut out)),
         Kind::TarGz => {
             let gz = flate2::read::MultiGzDecoder::new(reader);
-            tar::Archive::new(gz).entries().and_then(|es| list_tar(es, false, &mut out))
+            tar::Archive::new(gz)
+                .entries()
+                .and_then(|es| list_tar(es, false, &mut out))
         }
         Kind::Rar => list_rar(origin, cancel, &mut out),
         Kind::SevenZ => list_7z(reader, &mut out),
@@ -289,7 +337,13 @@ pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(
         Ok(()) => {}
     }
     let (text, first_row) = out.render(kind, origin.len());
-    let index = Index { kind, origin: origin.clone(), entries: out.entries, first_row, parts: Default::default() };
+    let index = Index {
+        kind,
+        origin: origin.clone(),
+        entries: out.entries,
+        first_row,
+        parts: Default::default(),
+    };
     Ok((text, index))
 }
 
@@ -297,7 +351,11 @@ pub fn listing(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<(
 pub enum Contents {
     Bytes(Vec<u8>),
     /// Stored as is in a tar file on disk: this range of it.
-    Range { path: PathBuf, start: u64, len: u64 },
+    Range {
+        path: PathBuf,
+        start: u64,
+        len: u64,
+    },
     /// A table converted from a data file.
     Table(Arc<crate::data::Table>),
     /// A listing of further parts (an R list's elements), and its index.
@@ -319,15 +377,24 @@ pub fn open(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Content
 /// `open` for a file in a zip or tar.
 fn open_member(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
     let (origin, kind) = (&index.origin, index.kind);
-    let reader = Cancelable { inner: origin.reader()?, cancel };
+    let reader = Cancelable {
+        inner: origin.reader()?,
+        cancel,
+    };
     let bytes = match (kind, e.offset) {
         (Kind::Tar, Some(off)) => match origin {
             Origin::File { path, start, .. } => {
-                return Ok(Contents::Range { path: path.clone(), start: start + off, len: e.size });
+                return Ok(Contents::Range {
+                    path: path.clone(),
+                    start: start + off,
+                    len: e.size,
+                });
             }
             Origin::Bytes(b) => {
                 let end = off.checked_add(e.size).filter(|&end| end <= b.len() as u64);
-                let end = end.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "the archive is cut short"))?;
+                let end = end.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "the archive is cut short")
+                })?;
                 b[off as usize..end as usize].to_vec()
             }
         },
@@ -345,12 +412,20 @@ fn open_member(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Cont
         (Kind::Rar, _) => {
             limit(e.size)?;
             let archive = rar_archive(origin, cancel)?;
-            let read = with_rar_cancel(cancel, |o| archive.read_member_at_with_options(e.seq, o.with_max_member_output_bytes(MAX_IN_MEMORY)));
-            read.map_err(rar_error)?.ok_or_else(|| io::Error::other(format!("{} has no contents to show", e.name)))?
+            let read = with_rar_cancel(cancel, |o| {
+                archive.read_member_at_with_options(
+                    e.seq,
+                    o.with_max_member_output_bytes(MAX_IN_MEMORY),
+                )
+            });
+            read.map_err(rar_error)?
+                .ok_or_else(|| io::Error::other(format!("{} has no contents to show", e.name)))?
         }
         (Kind::SevenZ, _) => {
             limit(e.size)?;
-            let mut archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::from_raw(&[])).map_err(sevenz_error)?;
+            let mut archive =
+                sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::from_raw(&[]))
+                    .map_err(sevenz_error)?;
             archive.read_file(&e.name).map_err(sevenz_error)?
         }
         (Kind::Data(_), _) => unreachable!(),
@@ -367,7 +442,10 @@ fn nth_tar_entry<R: Read>(entries: tar::Entries<'_, R>, e: &Entry) -> io::Result
             return read_limited(&mut entry, e.size);
         }
     }
-    Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the archive ends before this file"))
+    Err(io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "the archive ends before this file",
+    ))
 }
 
 /// Reads a file decompressed into memory, refusing one over MAX_IN_MEMORY.
@@ -413,7 +491,8 @@ impl Listing {
         if self.entries.len() < max {
             return false;
         }
-        self.notes.push(format!("Listing only the first {max} entries"));
+        self.notes
+            .push(format!("Listing only the first {max} entries"));
         true
     }
 
@@ -445,7 +524,9 @@ impl Listing {
             size(self.bytes)
         );
         match (kind, self.packed) {
-            (Kind::Zip | Kind::Rar | Kind::SevenZ, Some(p)) => summary += &format!(" ({} compressed)", size(p)),
+            (Kind::Zip | Kind::Rar | Kind::SevenZ, Some(p)) => {
+                summary += &format!(" ({} compressed)", size(p))
+            }
             (Kind::TarGz, _) => summary += &format!(" ({} compressed)", size(archive_len)),
             _ => {}
         }
@@ -490,14 +571,39 @@ fn list_zip<R: Read + Seek>(reader: R, out: &mut Listing) -> io::Result<()> {
         };
         let modified = f
             .last_modified()
-            .map(|d| format!("{:04}-{:02}-{:02} {:02}:{:02}", d.year(), d.month(), d.day(), d.hour(), d.minute()))
+            .map(|d| {
+                format!(
+                    "{:04}-{:02}-{:02} {:02}:{:02}",
+                    d.year(),
+                    d.month(),
+                    d.day(),
+                    d.hour(),
+                    d.minute()
+                )
+            })
             .unwrap_or_default();
         if !f.is_dir() {
             *out.packed.get_or_insert(0) += f.compressed_size();
         }
         let (size, packed) = (f.size().to_string(), f.compressed_size().to_string());
-        let entry = Entry { name: name.clone(), size: f.size(), is_dir: f.is_dir(), link: None, hard: false, seq: i, offset: None };
-        out.row(&[size.as_bytes(), packed.as_bytes(), modified.as_bytes(), name.as_bytes()], entry);
+        let entry = Entry {
+            name: name.clone(),
+            size: f.size(),
+            is_dir: f.is_dir(),
+            link: None,
+            hard: false,
+            seq: i,
+            offset: None,
+        };
+        out.row(
+            &[
+                size.as_bytes(),
+                packed.as_bytes(),
+                modified.as_bytes(),
+                name.as_bytes(),
+            ],
+            entry,
+        );
     }
     Ok(())
 }
@@ -512,12 +618,18 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
 /// A RAR archive, its headers read.
 fn rar_archive(origin: &Origin, cancel: &AtomicBool) -> io::Result<rars::Archive> {
     let source = origin.owned_reader()?;
-    with_rar_cancel(cancel, |o| rars::ArchiveReader::read_reader_with_options(source, o)).map_err(rar_error)
+    with_rar_cancel(cancel, |o| {
+        rars::ArchiveReader::read_reader_with_options(source, o)
+    })
+    .map_err(rar_error)
 }
 
 /// Runs `f` with RAR read options that stop it once `cancel` is set, and
 /// that decode on this thread alone.
-fn with_rar_cancel<T>(cancel: &AtomicBool, f: impl FnOnce(rars::ArchiveReadOptions<'_>) -> rars::Result<T>) -> rars::Result<T> {
+fn with_rar_cancel<T>(
+    cancel: &AtomicBool,
+    f: impl FnOnce(rars::ArchiveReadOptions<'_>) -> rars::Result<T>,
+) -> rars::Result<T> {
     let token = rars::ReadCancellation::new();
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -531,7 +643,10 @@ fn with_rar_cancel<T>(cancel: &AtomicBool, f: impl FnOnce(rars::ArchiveReadOptio
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         });
-        let result = f(rars::ArchiveReadOptions::new().with_cancellation(&token).with_threads(0).with_rar50_decode_workers(0));
+        let result = f(rars::ArchiveReadOptions::new()
+            .with_cancellation(&token)
+            .with_threads(0)
+            .with_rar50_decode_workers(0));
         done.store(true, Relaxed);
         result
     })
@@ -554,24 +669,50 @@ fn list_rar(origin: &Origin, cancel: &AtomicBool, out: &mut Listing) -> io::Resu
         }
         let meta = &m.meta;
         let name = meta.name_lossy();
-        let modified = meta.modification_time().map(|t| local_time(t.unix_seconds())).unwrap_or_default();
+        let modified = meta
+            .modification_time()
+            .map(|t| local_time(t.unix_seconds()))
+            .unwrap_or_default();
         if !meta.is_directory {
             *out.packed.get_or_insert(0) += meta.packed_size;
         }
         encrypted += usize::from(meta.is_encrypted);
         let (size, packed) = (meta.unpacked_size.to_string(), meta.packed_size.to_string());
-        let entry = Entry { name: name.clone(), size: meta.unpacked_size, is_dir: meta.is_directory, link: None, hard: false, seq, offset: None };
-        out.row(&[size.as_bytes(), packed.as_bytes(), modified.as_bytes(), name.as_bytes()], entry);
+        let entry = Entry {
+            name: name.clone(),
+            size: meta.unpacked_size,
+            is_dir: meta.is_directory,
+            link: None,
+            hard: false,
+            seq,
+            offset: None,
+        };
+        out.row(
+            &[
+                size.as_bytes(),
+                packed.as_bytes(),
+                modified.as_bytes(),
+                name.as_bytes(),
+            ],
+            entry,
+        );
     }
     if encrypted > 0 {
-        out.notes.push(format!("{} encrypted (lyst can't open those)", crate::data::plural(encrypted, "file is", "files are")));
+        out.notes.push(format!(
+            "{} encrypted (lyst can't open those)",
+            crate::data::plural(encrypted, "file is", "files are")
+        ));
     }
     let damaged = archive.truncation().is_some() || !archive.header_damage().is_empty();
     if damaged && out.entries.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "the archive is cut short or damaged"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the archive is cut short or damaged",
+        ));
     }
     if damaged {
-        out.notes.push("The archive is cut short or damaged: listing what could be read".into());
+        out.notes
+            .push("The archive is cut short or damaged: listing what could be read".into());
     }
     Ok(())
 }
@@ -586,14 +727,17 @@ fn sevenz_error(e: sevenz_rust2::Error) -> io::Error {
 fn list_7z<R: Read + Seek>(reader: R, out: &mut Listing) -> io::Result<()> {
     out.header = "Size\tCompressed\tModified\tName";
     out.packed = Some(0);
-    let archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::from_raw(&[])).map_err(sevenz_error)?;
+    let archive = sevenz_rust2::ArchiveReader::new(reader, sevenz_rust2::Password::from_raw(&[]))
+        .map_err(sevenz_error)?;
     for (seq, f) in archive.archive().files.iter().enumerate() {
         if out.full() {
             break;
         }
         let modified = if f.has_last_modified_date {
             let t: std::time::SystemTime = f.last_modified_date.into();
-            t.duration_since(std::time::UNIX_EPOCH).map(|d| local_time(d.as_secs() as i64)).unwrap_or_default()
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map(|d| local_time(d.as_secs() as i64))
+                .unwrap_or_default()
         } else {
             String::new()
         };
@@ -601,8 +745,24 @@ fn list_7z<R: Read + Seek>(reader: R, out: &mut Listing) -> io::Result<()> {
             *out.packed.get_or_insert(0) += f.compressed_size;
         }
         let (size, packed) = (f.size.to_string(), f.compressed_size.to_string());
-        let entry = Entry { name: f.name.clone(), size: f.size, is_dir: f.is_directory, link: None, hard: false, seq, offset: None };
-        out.row(&[size.as_bytes(), packed.as_bytes(), modified.as_bytes(), f.name.as_bytes()], entry);
+        let entry = Entry {
+            name: f.name.clone(),
+            size: f.size,
+            is_dir: f.is_directory,
+            link: None,
+            hard: false,
+            seq,
+            offset: None,
+        };
+        out.row(
+            &[
+                size.as_bytes(),
+                packed.as_bytes(),
+                modified.as_bytes(),
+                f.name.as_bytes(),
+            ],
+            entry,
+        );
     }
     Ok(())
 }
@@ -610,12 +770,20 @@ fn list_7z<R: Read + Seek>(reader: R, out: &mut Listing) -> io::Result<()> {
 /// Seconds since 1970 as a local date and time, as listings show them.
 fn local_time(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
-        .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
 /// `seekable`: the contents can be read later at their offset.
-fn list_tar<R: Read>(entries: tar::Entries<'_, R>, seekable: bool, out: &mut Listing) -> io::Result<()> {
+fn list_tar<R: Read>(
+    entries: tar::Entries<'_, R>,
+    seekable: bool,
+    out: &mut Listing,
+) -> io::Result<()> {
     out.header = "Mode\tOwner\tSize\tModified\tName";
     for (seq, entry) in entries.enumerate() {
         if out.full() {
@@ -643,8 +811,14 @@ fn list_tar<R: Read>(entries: tar::Entries<'_, R>, seekable: bool, out: &mut Lis
             '-'
         };
         let mode = format!("{kind}{}", crate::usage::perms(h.mode().unwrap_or(0)));
-        let user = h.username_bytes().filter(|u| !u.is_empty()).map(|u| String::from_utf8_lossy(u).into_owned());
-        let group = h.groupname_bytes().filter(|g| !g.is_empty()).map(|g| String::from_utf8_lossy(g).into_owned());
+        let user = h
+            .username_bytes()
+            .filter(|u| !u.is_empty())
+            .map(|u| String::from_utf8_lossy(u).into_owned());
+        let group = h
+            .groupname_bytes()
+            .filter(|g| !g.is_empty())
+            .map(|g| String::from_utf8_lossy(g).into_owned());
         let owner = format!(
             "{}:{}",
             user.unwrap_or_else(|| h.uid().map_or("?".into(), |u| u.to_string())),
@@ -654,19 +828,46 @@ fn list_tar<R: Read>(entries: tar::Entries<'_, R>, seekable: bool, out: &mut Lis
             .mtime()
             .ok()
             .and_then(|s| chrono::DateTime::from_timestamp(s as i64, 0))
-            .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
             .unwrap_or_default();
         let name = String::from_utf8_lossy(&e.path_bytes()).into_owned();
-        let link = e.link_name_bytes().map(|l| String::from_utf8_lossy(&l).into_owned());
+        let link = e
+            .link_name_bytes()
+            .map(|l| String::from_utf8_lossy(&l).into_owned());
         let mut shown = name.clone().into_bytes();
         if let Some(target) = &link {
-            shown.extend_from_slice(if t.is_hard_link() { b" link to " } else { b" -> " });
+            shown.extend_from_slice(if t.is_hard_link() {
+                b" link to "
+            } else {
+                b" -> "
+            });
             shown.extend_from_slice(target.as_bytes());
         }
         let size = e.size().to_string();
         let offset = (seekable && !t.is_gnu_sparse()).then(|| e.raw_file_position());
-        let entry = Entry { name, size: e.size(), is_dir: t.is_dir(), link, hard: t.is_hard_link(), seq, offset };
-        out.row(&[mode.as_bytes(), owner.as_bytes(), size.as_bytes(), modified.as_bytes(), &shown], entry);
+        let entry = Entry {
+            name,
+            size: e.size(),
+            is_dir: t.is_dir(),
+            link,
+            hard: t.is_hard_link(),
+            seq,
+            offset,
+        };
+        out.row(
+            &[
+                mode.as_bytes(),
+                owner.as_bytes(),
+                size.as_bytes(),
+                modified.as_bytes(),
+                &shown,
+            ],
+            entry,
+        );
     }
     Ok(())
 }
@@ -769,7 +970,8 @@ mod tests {
         h.set_mode(0o644);
         h.set_size(6);
         h.set_mtime(0);
-        b.append_data(&mut h, "docs/b.txt", &b"world\n"[..]).unwrap();
+        b.append_data(&mut h, "docs/b.txt", &b"world\n"[..])
+            .unwrap();
         b.into_inner().unwrap()
     }
 
@@ -781,20 +983,45 @@ mod tests {
         let index = index.unwrap();
         assert_eq!(kind, Some(Kind::Tar));
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "# tar archive: 3 files, 1 directory, 11 bytes of contents");
+        assert_eq!(
+            lines[0],
+            "# tar archive: 3 files, 1 directory, 11 bytes of contents"
+        );
         assert_eq!(lines[1], "Mode\tOwner\tSize\tModified\tName");
         assert_eq!(index.first_row, 2);
-        assert!(lines[2].starts_with("drwxr-xr-x\tann:staff\t0\t") && lines[2].ends_with("\tdocs/"), "{}", lines[2]);
-        assert!(lines[3].starts_with("-rw-r--r--\t501:20\t5\t"), "ids without names: {}", lines[3]);
-        assert!(lines[3].ends_with(&format!("\tdocs/{}\\tx.txt", "n".repeat(120))), "long name, tab shown as \\t");
-        assert!(lines[4].starts_with("lrwxrwxrwx") && lines[4].contains("\tlatest -> docs/"), "{}", lines[4]);
+        assert!(
+            lines[2].starts_with("drwxr-xr-x\tann:staff\t0\t") && lines[2].ends_with("\tdocs/"),
+            "{}",
+            lines[2]
+        );
+        assert!(
+            lines[3].starts_with("-rw-r--r--\t501:20\t5\t"),
+            "ids without names: {}",
+            lines[3]
+        );
+        assert!(
+            lines[3].ends_with(&format!("\tdocs/{}\\tx.txt", "n".repeat(120))),
+            "long name, tab shown as \\t"
+        );
+        assert!(
+            lines[4].starts_with("lrwxrwxrwx") && lines[4].contains("\tlatest -> docs/"),
+            "{}",
+            lines[4]
+        );
         assert_eq!(lines.len(), 6);
 
         assert_eq!(read(&index, 3).unwrap(), b"hello");
         assert_eq!(read(&index, 5).unwrap(), b"world\n");
-        assert_eq!(read(&index, 4).unwrap(), b"hello", "the link opens its target");
+        assert_eq!(
+            read(&index, 4).unwrap(),
+            b"hello",
+            "the link opens its target"
+        );
         assert_eq!(read(&index, 2).unwrap_err(), "docs/ is a directory");
-        assert!(index.entry_at(1).is_none() && index.entry_at(6).is_none(), "header and past the end");
+        assert!(
+            index.entry_at(1).is_none() && index.entry_at(6).is_none(),
+            "header and past the end"
+        );
     }
 
     #[test]
@@ -818,14 +1045,20 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gz.write_all(b"##fileformat=VCFv4.2\n").unwrap();
         std::fs::write(&p, gz.finish().unwrap()).unwrap();
-        assert_eq!(detect(&Origin::file(&p).unwrap()), None, "left to the preprocessor");
+        assert_eq!(
+            detect(&Origin::file(&p).unwrap()),
+            None,
+            "left to the preprocessor"
+        );
     }
 
     fn zip_with(files: &[(&str, &[u8], zip::CompressionMethod)]) -> Vec<u8> {
         let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let stamp = zip::DateTime::from_date_and_time(2026, 11, 27, 9, 30, 0).unwrap();
         for (name, data, method) in files {
-            let opts = zip::write::SimpleFileOptions::default().compression_method(*method).last_modified_time(stamp);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(*method)
+                .last_modified_time(stamp);
             if name.ends_with('/') {
                 z.add_directory(*name, opts).unwrap();
             } else {
@@ -841,14 +1074,29 @@ mod tests {
         use zip::CompressionMethod::{Deflated, Stored};
         let p = temp("a.zip");
         let text = "fn main() {}\n".repeat(50);
-        std::fs::write(&p, zip_with(&[("src/", b"", Stored), ("src/main.rs", text.as_bytes(), Deflated)])).unwrap();
+        std::fs::write(
+            &p,
+            zip_with(&[
+                ("src/", b"", Stored),
+                ("src/main.rs", text.as_bytes(), Deflated),
+            ]),
+        )
+        .unwrap();
         let (kind, listing, index) = list(&p);
         assert_eq!(kind, Some(Kind::Zip));
         let lines: Vec<&str> = listing.lines().collect();
-        assert!(lines[0].starts_with("# zip archive: 1 file, 1 directory, 650 bytes of contents ("), "{}", lines[0]);
+        assert!(
+            lines[0].starts_with("# zip archive: 1 file, 1 directory, 650 bytes of contents ("),
+            "{}",
+            lines[0]
+        );
         assert_eq!(lines[1], "Size\tCompressed\tModified\tName");
         assert_eq!(lines[2], "0\t0\t2026-11-27 09:30\tsrc/");
-        assert!(lines[3].starts_with("650\t") && lines[3].ends_with("\t2026-11-27 09:30\tsrc/main.rs"), "{}", lines[3]);
+        assert!(
+            lines[3].starts_with("650\t") && lines[3].ends_with("\t2026-11-27 09:30\tsrc/main.rs"),
+            "{}",
+            lines[3]
+        );
         let index = index.unwrap();
         assert_eq!(read(&index, 3).unwrap(), text.as_bytes(), "decompressed");
     }
@@ -869,7 +1117,8 @@ mod tests {
         let (_, _, index) = list(&p);
         let index = index.unwrap();
         // From disk: a range of the outer file.
-        let Contents::Range { path, start, len } = open(&index, &index.entries[0], &no()).unwrap() else {
+        let Contents::Range { path, start, len } = open(&index, &index.entries[0], &no()).unwrap()
+        else {
             panic!("a plain tar's file is read in place")
         };
         let range = Origin::File { path, start, len };
@@ -879,7 +1128,9 @@ mod tests {
         // From memory: the same tar as bytes.
         let mem = Origin::Bytes(Arc::from(&tar[..]));
         let (_, mem_index) = listing(&mem, Kind::Tar, &no()).unwrap();
-        let Contents::Bytes(zip) = open(&mem_index, &mem_index.entries[0], &no()).unwrap() else { panic!() };
+        let Contents::Bytes(zip) = open(&mem_index, &mem_index.entries[0], &no()).unwrap() else {
+            panic!()
+        };
         assert_eq!(zip, inner);
     }
 
@@ -891,17 +1142,29 @@ mod tests {
         std::fs::write(&p, &full[..512 * 3 + 100]).unwrap();
         let (text, _) = listing(&Origin::file(&p).unwrap(), Kind::Tar, &no()).unwrap();
         let text = String::from_utf8(text).unwrap();
-        assert!(text.contains("\tdocs/\n") && text.contains("# Listing stopped early"), "{text}");
+        assert!(
+            text.contains("\tdocs/\n") && text.contains("# Listing stopped early"),
+            "{text}"
+        );
         // Not an archive at all: an error, so the file is shown as usual.
         let p = temp("not.zip");
         std::fs::write(&p, b"PK\x03\x04 but nothing more").unwrap();
         assert!(listing(&Origin::file(&p).unwrap(), Kind::Zip, &no()).is_err());
         let p = temp("b.tar");
         std::fs::write(&p, tar_bytes()).unwrap();
-        let err = listing(&Origin::file(&p).unwrap(), Kind::Tar, &AtomicBool::new(true)).unwrap_err();
+        let err = listing(
+            &Origin::file(&p).unwrap(),
+            Kind::Tar,
+            &AtomicBool::new(true),
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         let err = read_limited(&mut io::empty(), MAX_IN_MEMORY + 1).unwrap_err();
-        assert!(err.to_string().starts_with("too large to open from a compressed archive"), "{err}");
+        assert!(
+            err.to_string()
+                .starts_with("too large to open from a compressed archive"),
+            "{err}"
+        );
     }
 
     /// Runs `f` on another thread; None if it hasn't finished within 2 s.
@@ -917,7 +1180,14 @@ mod tests {
         // so a canceled read mustn't fail that way, or they spin forever.
         let copied = within_2s(|| {
             let cancel = AtomicBool::new(true);
-            io::copy(&mut Cancelable { inner: io::repeat(b'x'), cancel: &cancel }, &mut io::sink()).is_err()
+            io::copy(
+                &mut Cancelable {
+                    inner: io::repeat(b'x'),
+                    cancel: &cancel,
+                },
+                &mut io::sink(),
+            )
+            .is_err()
         });
         assert_eq!(copied, Some(true), "io::copy stops");
 
@@ -926,11 +1196,19 @@ mod tests {
         gz.write_all(&tar_bytes()).unwrap();
         let origin = Origin::Bytes(gz.finish().unwrap().into());
         let o = origin.clone();
-        let kind = within_2s(move || listing(&o, Kind::TarGz, &AtomicBool::new(true)).unwrap_err().kind());
+        let kind = within_2s(move || {
+            listing(&o, Kind::TarGz, &AtomicBool::new(true))
+                .unwrap_err()
+                .kind()
+        });
         assert_eq!(kind, Some(io::ErrorKind::Interrupted));
         let index = listing(&origin, Kind::TarGz, &no()).unwrap().1;
         let e = index.entries.iter().find(|e| !e.is_dir).unwrap().clone();
-        let kind = within_2s(move || open(&index, &e, &AtomicBool::new(true)).err().map(|e| e.kind()));
+        let kind = within_2s(move || {
+            open(&index, &e, &AtomicBool::new(true))
+                .err()
+                .map(|e| e.kind())
+        });
         assert_eq!(kind, Some(Some(io::ErrorKind::Interrupted)));
     }
 
@@ -945,30 +1223,58 @@ mod tests {
     fn rar(version: rars::ArchiveVersion, solid: bool) -> Vec<u8> {
         let mut b = rars::Builder::new(version).solid(solid);
         b.add_directory(b"pages".to_vec(), None, None).unwrap();
-        b.add_bytes(b"pages/one.txt".to_vec(), b"first page\n".repeat(50), None, None).unwrap();
-        b.add_bytes(b"pages/two.txt".to_vec(), b"second\n".to_vec(), None, None).unwrap();
+        b.add_bytes(
+            b"pages/one.txt".to_vec(),
+            b"first page\n".repeat(50),
+            None,
+            None,
+        )
+        .unwrap();
+        b.add_bytes(b"pages/two.txt".to_vec(), b"second\n".to_vec(), None, None)
+            .unwrap();
         b.to_bytes().unwrap()
     }
 
     /// The listing line that ends with `name`.
     fn line_of(text: &str, name: &str) -> usize {
-        text.lines().position(|l| l.ends_with(name)).unwrap_or_else(|| panic!("no {name} in {text}"))
+        text.lines()
+            .position(|l| l.ends_with(name))
+            .unwrap_or_else(|| panic!("no {name} in {text}"))
     }
 
     #[test]
     fn rar_archives_list_and_open_their_files() {
         use rars::ArchiveVersion as V;
-        for (version, solid) in [(V::Rar15, false), (V::Rar29, false), (V::Rar29, true), (V::Rar50, false), (V::Rar50, true)] {
+        for (version, solid) in [
+            (V::Rar15, false),
+            (V::Rar29, false),
+            (V::Rar29, true),
+            (V::Rar50, false),
+            (V::Rar50, true),
+        ] {
             let path = temp(&format!("t-{version}-{solid}.rar"));
             std::fs::write(&path, rar(version, solid)).unwrap();
             let (kind, text, index) = list(&path);
             assert_eq!(kind, Some(Kind::Rar), "{version}");
-            assert!(text.starts_with("# RAR archive: 2 files, 1 directory, 557 bytes of contents ("), "{version}: {text}");
-            assert!(text.contains("Size\tCompressed\tModified\tName\n"), "{text}");
+            assert!(
+                text.starts_with("# RAR archive: 2 files, 1 directory, 557 bytes of contents ("),
+                "{version}: {text}"
+            );
+            assert!(
+                text.contains("Size\tCompressed\tModified\tName\n"),
+                "{text}"
+            );
             let index = index.unwrap();
             // The second file of a solid archive needs the first decoded too.
-            assert_eq!(read(&index, line_of(&text, "pages/two.txt")).unwrap(), b"second\n", "{version} {solid}");
-            assert_eq!(read(&index, line_of(&text, "pages/one.txt")).unwrap(), b"first page\n".repeat(50));
+            assert_eq!(
+                read(&index, line_of(&text, "pages/two.txt")).unwrap(),
+                b"second\n",
+                "{version} {solid}"
+            );
+            assert_eq!(
+                read(&index, line_of(&text, "pages/one.txt")).unwrap(),
+                b"first page\n".repeat(50)
+            );
             assert!(read(&index, line_of(&text, "pages")).is_err());
         }
         // In memory, as taken out of another archive.
@@ -976,7 +1282,10 @@ mod tests {
         assert_eq!(detect(&origin), Some(Kind::Rar));
         let (text, index) = listing(&origin, Kind::Rar, &no()).unwrap();
         let text = String::from_utf8(text).unwrap();
-        assert_eq!(read(&index, line_of(&text, "pages/two.txt")).unwrap(), b"second\n");
+        assert_eq!(
+            read(&index, line_of(&text, "pages/two.txt")).unwrap(),
+            b"second\n"
+        );
         // A canceled read stops.
         let cancel = AtomicBool::new(true);
         assert!(listing(&origin, Kind::Rar, &cancel).is_err());
@@ -991,7 +1300,11 @@ mod tests {
         let origin = Origin::file(&path).unwrap();
         assert_eq!(detect(&origin), Some(Kind::Rar));
         let r = listing(&origin, Kind::Rar, &no());
-        assert!(r.is_err(), "{:?}", r.map(|(t, _)| String::from_utf8(t).unwrap()));
+        assert!(
+            r.is_err(),
+            "{:?}",
+            r.map(|(t, _)| String::from_utf8(t).unwrap())
+        );
     }
 
     #[test]
@@ -1005,10 +1318,19 @@ mod tests {
         sevenz_rust2::compress_to_path(&dir, &path).unwrap();
         let (kind, text, index) = list(&path);
         assert_eq!(kind, Some(Kind::SevenZ));
-        assert!(text.starts_with("# 7z archive: 2 files, 1 directory, 557 bytes of contents ("), "{text}");
+        assert!(
+            text.starts_with("# 7z archive: 2 files, 1 directory, 557 bytes of contents ("),
+            "{text}"
+        );
         let index = index.unwrap();
-        assert_eq!(read(&index, line_of(&text, "pages/two.txt")).unwrap(), b"second\n");
-        assert_eq!(read(&index, line_of(&text, "pages/one.txt")).unwrap(), b"first page\n".repeat(50));
+        assert_eq!(
+            read(&index, line_of(&text, "pages/two.txt")).unwrap(),
+            b"second\n"
+        );
+        assert_eq!(
+            read(&index, line_of(&text, "pages/one.txt")).unwrap(),
+            b"first page\n".repeat(50)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

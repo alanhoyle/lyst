@@ -20,7 +20,6 @@ const PREVIEW_MIN_WIDTH: usize = 90;
 /// How many previews are kept to show again.
 const PREVIEWS_KEPT: usize = 8;
 
-
 /// The narrowest window the parent folder's column is shown in, left of
 /// the list, when the preview pane is on.
 const COLUMNS_MIN_WIDTH: usize = 100;
@@ -58,7 +57,15 @@ pub struct Prefs {
 
 impl Prefs {
     pub fn new(wide: bool) -> Self {
-        Prefs { sort: Sort::Name, reverse: false, show_hidden: false, wide, colors: true, preview: false, preview_preprocess: true }
+        Prefs {
+            sort: Sort::Name,
+            reverse: false,
+            show_hidden: false,
+            wide,
+            colors: true,
+            preview: false,
+            preview_preprocess: true,
+        }
     }
 
     pub fn previewing(self, preview: bool) -> Self {
@@ -66,7 +73,10 @@ impl Prefs {
     }
 
     pub fn preprocessing_previews(self, preview_preprocess: bool) -> Self {
-        Prefs { preview_preprocess, ..self }
+        Prefs {
+            preview_preprocess,
+            ..self
+        }
     }
 
     pub fn colored(self, colors: bool) -> Self {
@@ -82,7 +92,10 @@ impl Prefs {
     }
 
     pub fn hidden(self, show_hidden: bool) -> Self {
-        Prefs { show_hidden, ..self }
+        Prefs {
+            show_hidden,
+            ..self
+        }
     }
 
     pub fn sort(&self) -> Sort {
@@ -145,7 +158,14 @@ pub(crate) struct Entry {
 impl Entry {
     /// An entry with its size, date, permissions and owner from `meta`, if
     /// it could be examined.
-    fn new(name: String, path: PathBuf, is_dir: bool, is_link: bool, meta: Option<&fs::Metadata>, color: Option<Style>) -> Self {
+    fn new(
+        name: String,
+        path: PathBuf,
+        is_dir: bool,
+        is_link: bool,
+        meta: Option<&fs::Metadata>,
+        color: Option<Style>,
+    ) -> Self {
         Entry {
             name,
             path,
@@ -199,7 +219,12 @@ impl Listing {
     /// By name, uncolored; `hidden` says whether dotfiles are listed.
     #[cfg(test)]
     pub(crate) fn plain(hidden: bool) -> Listing {
-        Listing { hidden, sort: Sort::Name, reverse: false, colors: None }
+        Listing {
+            hidden,
+            sort: Sort::Name,
+            reverse: false,
+            colors: None,
+        }
     }
 }
 
@@ -246,7 +271,14 @@ pub(crate) fn read_entries(dir: &Path, l: &Listing, limit: usize) -> io::Result<
             }
         };
         let color = l.colors.as_ref().and_then(|(c, base)| c.entry(&e, *base));
-        entries.push(Entry::new(name, path, meta.is_dir(), is_link, Some(&meta), color));
+        entries.push(Entry::new(
+            name,
+            path,
+            meta.is_dir(),
+            is_link,
+            Some(&meta),
+            color,
+        ));
     }
     let (sort, reverse) = (l.sort, l.reverse);
     entries.sort_by(|a, b| {
@@ -265,7 +297,11 @@ pub(crate) fn read_entries(dir: &Path, l: &Listing, limit: usize) -> io::Result<
             if reverse { order.reverse() } else { order }
         })
     });
-    Ok(Listed { entries, more, unexamined })
+    Ok(Listed {
+        entries,
+        more,
+        unexamined,
+    })
 }
 
 pub const HELP: &str = "\
@@ -453,7 +489,8 @@ impl Browser {
             last_click: None,
             message: None,
             theme: Theme::new(classic),
-            colors: (prefs.colors && !classic).then(|| Arc::new(crate::filecolors::FileColors::from_env())),
+            colors: (prefs.colors && !classic)
+                .then(|| Arc::new(crate::filecolors::FileColors::from_env())),
             parent_list: None,
             width: w as usize,
             height: h as usize,
@@ -468,18 +505,43 @@ impl Browser {
     }
 
     fn load(&mut self) -> io::Result<()> {
-        let Listed { mut entries, unexamined, .. } = read_entries(&self.dir, &self.listing(), usize::MAX)?;
+        let Listed {
+            mut entries,
+            unexamined,
+            ..
+        } = read_entries(&self.dir, &self.listing(), usize::MAX)?;
         if let Some(parent) = self.dir.parent() {
             let meta = fs::metadata(parent).ok();
             let color = self.colors.as_ref().and_then(|c| c.dir(self.theme.text));
-            let up = Entry::new("..".into(), parent.to_path_buf(), true, false, meta.as_ref(), color);
-            entries.insert(0, Entry { size: None, modified: None, ..up });
+            let up = Entry::new(
+                "..".into(),
+                parent.to_path_buf(),
+                true,
+                false,
+                meta.as_ref(),
+                color,
+            );
+            entries.insert(
+                0,
+                Entry {
+                    size: None,
+                    modified: None,
+                    ..up
+                },
+            );
         }
         self.entries = entries;
         self.sel = self.sel.min(self.entries.len().saturating_sub(1));
         if let Some((n, err)) = unexamined {
-            let what = if n == 1 { "1 entry".to_string() } else { format!("{n} entries") };
-            self.error(format!("{}: can't examine {what}: {err}", self.dir.display()));
+            let what = if n == 1 {
+                "1 entry".to_string()
+            } else {
+                format!("{n} entries")
+            };
+            self.error(format!(
+                "{}: can't examine {what}: {err}",
+                self.dir.display()
+            ));
         }
         Ok(())
     }
@@ -553,8 +615,12 @@ impl Browser {
     /// it's complete (see `Preview::complete`), and the line it's scrolled
     /// to.
     pub fn take_preview(&mut self, path: &Path) -> (Option<crate::doc::Document>, Option<usize>) {
-        let Some(pane) = self.pane.take_if(|p| p.path == path) else { return (None, None) };
-        let crate::preview::Content::View(app) = pane.content else { return (None, None) };
+        let Some(pane) = self.pane.take_if(|p| p.path == path) else {
+            return (None, None);
+        };
+        let crate::preview::Content::View(app) = pane.content else {
+            return (None, None);
+        };
         let line = app.top_line();
         (pane.complete.then(|| app.into_document()), Some(line))
     }
@@ -610,7 +676,10 @@ impl Browser {
     /// Whether the preview pane is shown: on, the window wide enough for
     /// it, and no help page over everything.
     fn pane_shown(&self) -> bool {
-        self.preview && self.opts.is_some() && self.help.is_none() && self.width >= PREVIEW_MIN_WIDTH
+        self.preview
+            && self.opts.is_some()
+            && self.help.is_none()
+            && self.width >= PREVIEW_MIN_WIDTH
     }
 
     /// The width of the parent folder's column, when it's shown: with the
@@ -618,7 +687,10 @@ impl Browser {
     /// folder that has a parent, and not while finding (whose matches are
     /// from many folders).
     fn parent_width(&self) -> Option<usize> {
-        let shown = self.pane_shown() && self.width >= COLUMNS_MIN_WIDTH && self.find.is_none() && self.dir.parent().is_some();
+        let shown = self.pane_shown()
+            && self.width >= COLUMNS_MIN_WIDTH
+            && self.find.is_none()
+            && self.dir.parent().is_some();
         shown.then(|| (self.width / 6).clamp(16, 30))
     }
 
@@ -653,7 +725,8 @@ impl Browser {
 
     /// The widest name in the listing, as labeled.
     fn name_width(&self) -> usize {
-        let label = |e: &Entry| e.name.width() + usize::from(e.is_link || (e.is_dir && e.name != ".."));
+        let label =
+            |e: &Entry| e.name.width() + usize::from(e.is_link || (e.is_dir && e.name != ".."));
         self.entries.iter().map(label).max().unwrap_or(0)
     }
 
@@ -668,9 +741,17 @@ impl Browser {
             // Beside the preview, just names, and the size or date if that's
             // what the list is sorted by; the bottom line has the rest.
             let w = self.sorted_detail_width();
-            return (self.sort == Sort::Size && fits(w), self.sort == Sort::Date && fits(w), false);
+            return (
+                self.sort == Sort::Size && fits(w),
+                self.sort == Sort::Date && fits(w),
+                false,
+            );
         }
-        (fits(SIZE_W), fits(SIZE_W + DATE_W), cfg!(unix) && fits(SIZE_W + DATE_W + PERMS_W))
+        (
+            fits(SIZE_W),
+            fits(SIZE_W + DATE_W),
+            cfg!(unix) && fits(SIZE_W + DATE_W + PERMS_W),
+        )
     }
 
     /// The width of the size or date column that the list beside the
@@ -712,7 +793,9 @@ impl Browser {
         self.preview = !self.preview;
         self.pane = None;
         if self.preview && self.width < PREVIEW_MIN_WIDTH {
-            self.flash(format!("The preview shows in windows at least {PREVIEW_MIN_WIDTH} columns wide"));
+            self.flash(format!(
+                "The preview shows in windows at least {PREVIEW_MIN_WIDTH} columns wide"
+            ));
         }
     }
 
@@ -721,7 +804,12 @@ impl Browser {
         if !self.grid_shown() {
             return (self.width, 1);
         }
-        let longest = self.entries.iter().map(|e| e.label().width()).max().unwrap_or(1);
+        let longest = self
+            .entries
+            .iter()
+            .map(|e| e.label().width())
+            .max()
+            .unwrap_or(1);
         let avail = self.list_width().saturating_sub(1).max(1);
         let colw = (longest + 2).clamp(8, 34).min(avail);
         (colw, (avail / colw).max(1))
@@ -743,7 +831,8 @@ impl Browser {
         // Going into a folder, the one left is the parent's column as it was
         // listed; otherwise it's read when it's shown.
         let into = self.find.is_none() && self.dir.parent() == Some(old.as_path());
-        self.parent_list = into.then(|| (old, left.into_iter().filter(|e| e.name != "..").collect()));
+        self.parent_list =
+            into.then(|| (old, left.into_iter().filter(|e| e.name != "..").collect()));
         self.sel = usize::from(self.entries.len() > 1 && self.entries[0].name == "..");
         self.top = 0;
         if let Some(n) = select {
@@ -754,7 +843,12 @@ impl Browser {
 
     /// `-`: the most recent other directory that still exists.
     fn go_back(&mut self) {
-        let Some(prev) = self.history.iter().find(|d| **d != self.dir && d.is_dir()).cloned() else {
+        let Some(prev) = self
+            .history
+            .iter()
+            .find(|d| **d != self.dir && d.is_dir())
+            .cloned()
+        else {
             return self.error("No previous directory");
         };
         let here = self.dir.clone();
@@ -767,13 +861,20 @@ impl Browser {
 
     /// Recent directories for the go-to prompt, as typed.
     fn recent(&self) -> Vec<String> {
-        self.history.iter().filter(|d| **d != self.dir).take(50).map(|d| crate::history::display(d)).collect()
+        self.history
+            .iter()
+            .filter(|d| **d != self.dir)
+            .take(50)
+            .map(|d| crate::history::display(d))
+            .collect()
     }
 
     // --------------------------------------------------------------- tags
 
     fn toggle_tag(&mut self) {
-        let Some(e) = self.entries.get(self.sel) else { return };
+        let Some(e) = self.entries.get(self.sel) else {
+            return;
+        };
         if e.is_dir {
             return self.error("Only files can be tagged");
         }
@@ -795,7 +896,14 @@ impl Browser {
     fn start_find(&mut self) {
         let saved = (std::mem::take(&mut self.entries), self.sel, self.top);
         let walk = Walk::start(&self.dir, self.show_hidden);
-        self.find = Some(Find { walk, input: String::new(), total: 0, seen: 0, walking: true, saved });
+        self.find = Some(Find {
+            walk,
+            input: String::new(),
+            total: 0,
+            seen: 0,
+            walking: true,
+            saved,
+        });
         self.sel = 0;
         self.top = 0;
         self.update_find(false);
@@ -815,7 +923,11 @@ impl Browser {
         f.walking = !done;
         let root = f.walk.root.clone();
         let (colors, base) = (&self.colors, self.theme.text);
-        let selected = self.entries.get(self.sel).map(|e| e.path.clone()).filter(|_| keep);
+        let selected = self
+            .entries
+            .get(self.sel)
+            .map(|e| e.path.clone())
+            .filter(|_| keep);
         self.entries = hits
             .into_iter()
             .map(|rel| {
@@ -824,10 +936,19 @@ impl Browser {
                 let meta = fs::symlink_metadata(&path).ok();
                 let is_link = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
                 let color = colors.as_ref().and_then(|c| c.path(&path, base));
-                Entry::new(name, path, rel.ends_with('/'), is_link, meta.as_ref(), color)
+                Entry::new(
+                    name,
+                    path,
+                    rel.ends_with('/'),
+                    is_link,
+                    meta.as_ref(),
+                    color,
+                )
             })
             .collect();
-        self.sel = selected.and_then(|p| self.entries.iter().position(|e| e.path == p)).unwrap_or(0);
+        self.sel = selected
+            .and_then(|p| self.entries.iter().position(|e| e.path == p))
+            .unwrap_or(0);
         if !keep {
             self.top = 0;
         }
@@ -879,13 +1000,18 @@ impl Browser {
 
     fn parent(&mut self) {
         if let Some(p) = self.dir.parent().map(Path::to_path_buf) {
-            let here = self.dir.file_name().map(|n| n.to_string_lossy().into_owned());
+            let here = self
+                .dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
             self.chdir(p, here);
         }
     }
 
     fn activate(&mut self) -> Action {
-        let Some(e) = self.entries.get(self.sel) else { return Action::None };
+        let Some(e) = self.entries.get(self.sel) else {
+            return Action::None;
+        };
         if e.name == ".." {
             self.parent();
         } else if e.is_dir {
@@ -902,12 +1028,14 @@ impl Browser {
     /// for `next`) and wrapping around, whose name starts with the jump
     /// prefix, ignoring case. Returns false if nothing matches.
     fn jump_to(&mut self, next: bool) -> bool {
-        let Some(prefix) = self.jump.as_ref().map(|p| p.to_lowercase()) else { return false };
+        let Some(prefix) = self.jump.as_ref().map(|p| p.to_lowercase()) else {
+            return false;
+        };
         let n = self.entries.len();
         let skip = usize::from(next);
-        let found = (skip..n + skip)
-            .map(|d| (self.sel + d) % n)
-            .find(|&i| self.entries[i].name != ".." && self.entries[i].name.to_lowercase().starts_with(&prefix));
+        let found = (skip..n + skip).map(|d| (self.sel + d) % n).find(|&i| {
+            self.entries[i].name != ".." && self.entries[i].name.to_lowercase().starts_with(&prefix)
+        });
         if let Some(i) = found {
             self.sel = i;
         }
@@ -951,7 +1079,9 @@ impl Browser {
             self.goto_key(k);
             return Action::None;
         }
-        if k.modifiers.contains(KeyModifiers::SHIFT) && self.scroll_preview(|app| app.scroll_preview(k.code)) {
+        if k.modifiers.contains(KeyModifiers::SHIFT)
+            && self.scroll_preview(|app| app.scroll_preview(k.code))
+        {
             return Action::None;
         }
         if let Some(action) = self.find_key(k) {
@@ -975,7 +1105,9 @@ impl Browser {
             KeyCode::Up if self.sel >= cols => self.sel -= cols,
             KeyCode::Up => {}
             // Moving down from a full row into a shorter last row lands on its end.
-            KeyCode::Down if self.sel / cols < last / cols => self.sel = (self.sel + cols).min(last),
+            KeyCode::Down if self.sel / cols < last / cols => {
+                self.sel = (self.sel + cols).min(last)
+            }
             KeyCode::Down => {}
             KeyCode::PageUp => self.sel = self.sel.saturating_sub(page * cols),
             KeyCode::PageDown => self.sel = (self.sel + page * cols).min(last),
@@ -990,7 +1122,11 @@ impl Browser {
             KeyCode::F(4) => {
                 self.wide = !self.wide;
                 if self.pane_area().is_some() {
-                    let now = if self.wide { "Names in columns" } else { "The list with sizes and dates" };
+                    let now = if self.wide {
+                        "Names in columns"
+                    } else {
+                        "The list with sizes and dates"
+                    };
                     self.flash(format!("{now} once the preview is off; beside it, a list"));
                 }
             }
@@ -1013,7 +1149,9 @@ impl Browser {
             KeyCode::Char('q' | 'Q') if !ctrl => return Action::Quit,
             KeyCode::Char('w' | 'W') if !ctrl => self.open_web(),
             KeyCode::Char('e' | 'E' | 'v' | 'V') if !ctrl => self.request_edit(warned),
-            KeyCode::Char('j' | 'J') if !ctrl => self.goto = Some(DirPrompt::new(&self.dir, self.show_hidden, self.recent())),
+            KeyCode::Char('j' | 'J') if !ctrl => {
+                self.goto = Some(DirPrompt::new(&self.dir, self.show_hidden, self.recent()))
+            }
             KeyCode::Char('-') => self.go_back(),
             KeyCode::Char(' ') => self.toggle_tag(),
             KeyCode::Char('f' | 'F') if !ctrl => self.start_find(),
@@ -1038,7 +1176,9 @@ impl Browser {
     /// Asks the caller to run the editor on the selected file, warning first
     /// (and needing a second press) if it doesn't look like text.
     fn request_edit(&mut self, warned: Option<PathBuf>) {
-        let Some(e) = self.entries.get(self.sel) else { return };
+        let Some(e) = self.entries.get(self.sel) else {
+            return;
+        };
         if e.is_dir {
             return self.error(format!("{} is a directory; pick a file to edit", e.label()));
         }
@@ -1072,7 +1212,10 @@ impl Browser {
             self.select_path(&p);
         }
         if let Err(e) = result {
-            self.error(format!("Can't run shell \"{}\": {e} (set $SHELL)", crate::external::shell_program()));
+            self.error(format!(
+                "Can't run shell \"{}\": {e} (set $SHELL)",
+                crate::external::shell_program()
+            ));
         }
     }
 
@@ -1119,7 +1262,11 @@ impl Browser {
     /// Stops showing (and counting) disk usage once another entry is selected.
     fn drop_stale_usage(&mut self) {
         let selected = self.entries.get(self.sel).map(|e| &e.path);
-        if self.usage.as_ref().is_some_and(|u| Some(&u.path) != selected) {
+        if self
+            .usage
+            .as_ref()
+            .is_some_and(|u| Some(&u.path) != selected)
+        {
             self.usage = None;
         }
     }
@@ -1144,7 +1291,10 @@ impl Browser {
         }
         // Redraw while a count goes on, and once more when it's done.
         let mut changed = false;
-        for u in [&mut self.usage, &mut self.pane_usage].into_iter().flatten() {
+        for u in [&mut self.usage, &mut self.pane_usage]
+            .into_iter()
+            .flatten()
+        {
             if !u.reported {
                 u.reported = u.totals().done;
                 changed = true;
@@ -1179,7 +1329,11 @@ impl Browser {
             let files = if t.files == 1 { "file" } else { "files" };
             s += &format!(" ({} in {} {files}", human_size(t.bytes), t.files);
             if t.dirs > 0 {
-                let dirs = if t.dirs == 1 { "subdirectory" } else { "subdirectories" };
+                let dirs = if t.dirs == 1 {
+                    "subdirectory"
+                } else {
+                    "subdirectories"
+                };
                 s += &format!(", {} {dirs}", t.dirs);
             }
             s += ")";
@@ -1197,13 +1351,17 @@ impl Browser {
 
     /// Opens the selected file or directory in the default web browser.
     fn open_web(&mut self) {
-        let Some(e) = self.entries.get(self.sel) else { return };
+        let Some(e) = self.entries.get(self.sel) else {
+            return;
+        };
         self.message = Some(crate::external::open_message(&e.path, &e.label(), true));
     }
 
     /// Opens the selected file or directory in the OS's default application.
     fn open_external(&mut self) {
-        let Some(e) = self.entries.get(self.sel) else { return };
+        let Some(e) = self.entries.get(self.sel) else {
+            return;
+        };
         self.message = Some(crate::external::open_message(&e.path, &e.label(), false));
     }
 
@@ -1228,7 +1386,9 @@ impl Browser {
         let (list_x, list_w) = self.list_area();
         if m.column as usize >= list_x + list_w {
             // Over the pane: the wheel scrolls the preview.
-            return self.scroll_preview(|app| app.wheel_preview(m.kind)).then_some(Action::None);
+            return self
+                .scroll_preview(|app| app.wheel_preview(m.kind))
+                .then_some(Action::None);
         }
         if (m.column as usize) < list_x {
             return self.parent_click(m);
@@ -1242,7 +1402,11 @@ impl Browser {
                     return None;
                 }
                 // The list's first column is a margin; each grid cell is `colw` wide.
-                let col = if self.grid_shown() { ((m.column as usize - list_x).saturating_sub(1) / colw).min(cols - 1) } else { 0 };
+                let col = if self.grid_shown() {
+                    ((m.column as usize - list_x).saturating_sub(1) / colw).min(cols - 1)
+                } else {
+                    0
+                };
                 let i = (self.top + row - 1) * cols + col;
                 if i >= self.entries.len() {
                     return None;
@@ -1276,7 +1440,11 @@ impl Browser {
             MouseEventKind::Down(MouseButton::Left) => {
                 let row = m.row as usize;
                 let (entries, mark) = self.parent_view();
-                if row == 0 || row > self.rows() || Some(row - 1) == mark || Some(m.column as usize) == self.parent_width() {
+                if row == 0
+                    || row > self.rows()
+                    || Some(row - 1) == mark
+                    || Some(m.column as usize) == self.parent_width()
+                {
                     return None;
                 }
                 let e = entries.get(row - 1)?;
@@ -1322,15 +1490,36 @@ impl Browser {
         }
 
         // Status bar: directory on the left, counts and sort on the right.
-        let dirs = self.entries.iter().filter(|e| e.is_dir && e.name != "..").count();
+        let dirs = self
+            .entries
+            .iter()
+            .filter(|e| e.is_dir && e.name != "..")
+            .count();
         let files = self.entries.iter().filter(|e| !e.is_dir).count();
-        let bytes: u64 = self.entries.iter().filter(|e| !e.is_dir).filter_map(|e| e.size).sum();
+        let bytes: u64 = self
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir)
+            .filter_map(|e| e.size)
+            .sum();
         let total = crate::compress::size(bytes);
-        let tagged = if self.tags.is_empty() { String::new() } else { format!("{} tagged  ", self.tags.len()) };
+        let tagged = if self.tags.is_empty() {
+            String::new()
+        } else {
+            format!("{} tagged  ", self.tags.len())
+        };
         let right = match &self.find {
             Some(f) => {
-                let more = if f.total > self.entries.len() { format!(" (first {})", self.entries.len()) } else { String::new() };
-                let busy = if f.walking { format!("  searching… {} paths", f.seen) } else { String::new() };
+                let more = if f.total > self.entries.len() {
+                    format!(" (first {})", self.entries.len())
+                } else {
+                    String::new()
+                };
+                let busy = if f.walking {
+                    format!("  searching… {} paths", f.seen)
+                } else {
+                    String::new()
+                };
                 format!("{tagged}{} matches{more}{busy} ", f.total)
             }
             None => format!(
@@ -1344,11 +1533,20 @@ impl Browser {
             Some(_) => format!("Find under {}", self.dir.display()),
             None => self.dir.display().to_string(),
         };
-        let left = format!(" {}", truncate_left(&where_, self.width.saturating_sub(right.width() + 2)));
+        let left = format!(
+            " {}",
+            truncate_left(&where_, self.width.saturating_sub(right.width() + 2))
+        );
         let mut p = Painter::new(self.width);
-        let bold = crate::app::Style { bold: true, ..self.theme.status };
+        let bold = crate::app::Style {
+            bold: true,
+            ..self.theme.status
+        };
         p.text(bold, &left);
-        p.text(bold, &" ".repeat(self.width.saturating_sub(left.width() + right.width())));
+        p.text(
+            bold,
+            &" ".repeat(self.width.saturating_sub(left.width() + right.width())),
+        );
         p.text(self.theme.status, &right);
         p.finish(out, 0, self.theme.status)?;
 
@@ -1392,31 +1590,46 @@ impl Browser {
     /// column `x`, beside a list of `rows` rows: under the title row, from
     /// a column in, under the title's name.
     fn content_area(x: usize, w: usize, rows: usize) -> (usize, usize, usize, usize) {
-        (x + 1, 2, w.saturating_sub(1).max(1), rows.saturating_sub(1).max(1))
+        (
+            x + 1,
+            2,
+            w.saturating_sub(1).max(1),
+            rows.saturating_sub(1).max(1),
+        )
     }
 
     /// Whether a preview is being waited for, so the caller checks back soon.
     pub fn waiting(&self) -> bool {
-        self.pane_area().is_some() && (self.loader.asked().is_some() || self.pane.as_ref().is_some_and(|p| p.content.filling()))
+        self.pane_area().is_some()
+            && (self.loader.asked().is_some()
+                || self.pane.as_ref().is_some_and(|p| p.content.filling()))
     }
 
     /// Takes the preview asked for once it's read. True if the pane
     /// changed: it arrived, or it's time to say it's loading.
     fn poll_preview(&mut self) -> bool {
-        let Some((x, w)) = self.pane_area() else { return false };
+        let Some((x, w)) = self.pane_area() else {
+            return false;
+        };
         let rows = self.rows();
         let area = Self::content_area(x, w, rows);
         if let Some((path, loaded)) = self.loader.poll(&self.listing(), (area.2, area.3)) {
             let selected = self.entries.get(self.sel).is_some_and(|e| e.path == path);
             if let (true, Some(opts)) = (selected, &self.opts) {
                 let mut p = crate::preview::Preview::new(path, loaded, opts, area);
-                p.stamp = self.entries.get(self.sel).map_or((None, None), Entry::stamp);
+                p.stamp = self
+                    .entries
+                    .get(self.sel)
+                    .map_or((None, None), Entry::stamp);
                 self.pane = Some(p);
                 return true;
             }
             return false;
         }
-        let late = self.loader.waited().is_some_and(|t| t >= crate::preview::SAY_LOADING);
+        let late = self
+            .loader
+            .waited()
+            .is_some_and(|t| t >= crate::preview::SAY_LOADING);
         if late != self.said_loading {
             self.said_loading = late;
             return true;
@@ -1449,9 +1662,18 @@ impl Browser {
             self.pane_usage = None;
         }
         let area = Self::content_area(x, w, rows);
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let mut title = Painter::new_at(x, w);
-        title.text(Style { bold: true, ..self.theme.text }, &format!(" {name}"));
+        title.text(
+            Style {
+                bold: true,
+                ..self.theme.text
+            },
+            &format!(" {name}"),
+        );
         let stamp = e.stamp();
         if !self.pane.as_ref().is_some_and(|p| p.path == path) {
             // Keep the one shown, and show this one if it's kept.
@@ -1460,7 +1682,11 @@ impl Browser {
                 self.cache.push_front(old);
                 self.cache.truncate(PREVIEWS_KEPT);
             }
-            if let Some(i) = self.cache.iter().position(|p| p.path == path && p.stamp == stamp) {
+            if let Some(i) = self
+                .cache
+                .iter()
+                .position(|p| p.path == path && p.stamp == stamp)
+            {
                 self.pane = self.cache.remove(i);
                 self.loader.cancel();
             }
@@ -1485,13 +1711,18 @@ impl Browser {
             return Ok(());
         }
         let size = counts.then(|| self.folder_size(&path));
-        let Some(pane) = &mut self.pane else { return Ok(()) };
+        let Some(pane) = &mut self.pane else {
+            return Ok(());
+        };
         if !pane.about.is_empty() {
             title.text(self.theme.gutter, &format!("  {}", pane.about));
         }
         if let Some(t) = size {
             let more = if t.done { "" } else { " …" };
-            title.text(self.theme.gutter, &format!("  {}{more}", crate::compress::size(t.bytes)));
+            title.text(
+                self.theme.gutter,
+                &format!("  {}{more}", crate::compress::size(t.bytes)),
+            );
         }
         if let Some(n) = &pane.note {
             title.text(self.theme.hint, &format!("  · {n}"));
@@ -1509,14 +1740,25 @@ impl Browser {
                 for y in 0..rows - 1 {
                     let mut p = Painter::new_at(x, w);
                     if let Some(l) = lines.get(y) {
-                        let style = if l.ends_with('/') { self.theme.dir } else { self.theme.text };
+                        let style = if l.ends_with('/') {
+                            self.theme.dir
+                        } else {
+                            self.theme.text
+                        };
                         p.text(style, &format!(" {l}"));
                     }
                     p.finish(out, y + 2, self.theme.text)?;
                 }
             }
             crate::preview::Content::Dir(entries) => {
-                draw_entries(out, &self.theme, self.colors.is_some(), (x, 2, w, rows - 1), entries, None)?;
+                draw_entries(
+                    out,
+                    &self.theme,
+                    self.colors.is_some(),
+                    (x, 2, w, rows - 1),
+                    entries,
+                    None,
+                )?;
             }
             crate::preview::Content::Image(picture, table) => {
                 let used = picture.rows.len() + 1;
@@ -1541,15 +1783,23 @@ impl Browser {
     /// Reads the parent folder's entries for its column, unless they're
     /// already read.
     fn load_parent(&mut self) {
-        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else { return };
+        let Some(parent) = self.dir.parent().map(Path::to_path_buf) else {
+            return;
+        };
         if self.parent_list.as_ref().is_none_or(|(p, _)| *p != parent) {
             // This folder is listed even if it's hidden and dotfiles aren't.
-            let here = self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let here = self
+                .dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let mut listing = self.listing();
             let hidden_here = here.starts_with('.') && !listing.hidden;
             listing.hidden |= hidden_here;
             // A parent that can't be read shows empty.
-            let mut entries = read_entries(&parent, &listing, usize::MAX).map(|l| l.entries).unwrap_or_default();
+            let mut entries = read_entries(&parent, &listing, usize::MAX)
+                .map(|l| l.entries)
+                .unwrap_or_default();
             if hidden_here {
                 entries.retain(|e| !e.name.starts_with('.') || e.name == here);
             }
@@ -1566,9 +1816,14 @@ impl Browser {
             _ => &[],
         };
         let here = self.dir.file_name().map(|n| n.to_string_lossy());
-        let mark = entries.iter().position(|e| Some(e.name.as_str()) == here.as_deref());
+        let mark = entries
+            .iter()
+            .position(|e| Some(e.name.as_str()) == here.as_deref());
         let rows = self.rows();
-        let top = mark.map_or(0, |i| i.saturating_sub(rows / 2).min(entries.len().saturating_sub(rows)));
+        let top = mark.map_or(0, |i| {
+            i.saturating_sub(rows / 2)
+                .min(entries.len().saturating_sub(rows))
+        });
         (&entries[top..], mark.map(|i| i - top))
     }
 
@@ -1576,7 +1831,14 @@ impl Browser {
     fn draw_parent(&self, out: &mut impl Write, w: usize) -> io::Result<()> {
         let rows = self.rows();
         let (entries, mark) = self.parent_view();
-        draw_entries(out, &self.theme, self.colors.is_some(), (0, 1, w, rows), entries, mark)?;
+        draw_entries(
+            out,
+            &self.theme,
+            self.colors.is_some(),
+            (0, 1, w, rows),
+            entries,
+            mark,
+        )?;
         for y in 1..=rows {
             let mut p = Painter::new_at(w, 1);
             p.text(self.theme.gutter, "│");
@@ -1599,7 +1861,12 @@ impl Browser {
                 if self.tags.contains(&e.path) {
                     p.text(self.theme.hit, "•");
                     p.text(style, &truncate_right(&label, cell.saturating_sub(1)));
-                    p.text(style, &" ".repeat(cell.saturating_sub(label.width().min(cell.saturating_sub(1)) + 1)));
+                    p.text(
+                        style,
+                        &" ".repeat(
+                            cell.saturating_sub(label.width().min(cell.saturating_sub(1)) + 1),
+                        ),
+                    );
                     p.text(self.theme.text, "  ");
                     continue;
                 }
@@ -1616,18 +1883,32 @@ impl Browser {
         let rows = self.rows();
         let (x, width) = self.list_area();
         let (sizes, dates, perms) = self.details(width);
-        let meta_w = [(sizes, SIZE_W), (dates, DATE_W), (perms, PERMS_W)].iter().filter(|d| d.0).map(|d| d.1).sum::<usize>();
+        let meta_w = [(sizes, SIZE_W), (dates, DATE_W), (perms, PERMS_W)]
+            .iter()
+            .filter(|d| d.0)
+            .map(|d| d.1)
+            .sum::<usize>();
         let name_w = width.saturating_sub(meta_w + 2).max(4);
         let now = SystemTime::now();
         for y in 0..rows {
             let mut p = Painter::new_at(x, width);
             let i = self.top + y;
-            let fill = if i == self.sel { self.theme.select } else { self.theme.text };
+            let fill = if i == self.sel {
+                self.theme.select
+            } else {
+                self.theme.text
+            };
             if let Some(e) = self.entries.get(i) {
                 let style = self.entry_style(i, e);
                 let name = truncate_right(&e.label(), name_w);
                 if self.tags.contains(&e.path) {
-                    p.text(Style { bold: true, ..self.theme.hit }, "•");
+                    p.text(
+                        Style {
+                            bold: true,
+                            ..self.theme.hit
+                        },
+                        "•",
+                    );
                 } else {
                     p.text(style, " ");
                 }
@@ -1639,7 +1920,11 @@ impl Browser {
                     Some(n) => human_size(n),
                     None => "?".to_string(),
                 };
-                let meta_style = if i == self.sel { self.theme.select } else { self.theme.gutter };
+                let meta_style = if i == self.sel {
+                    self.theme.select
+                } else {
+                    self.theme.gutter
+                };
                 if sizes {
                     p.text(meta_style, &format!(" {size:>5}"));
                 }
@@ -1673,8 +1958,16 @@ impl Browser {
             // Just the last component; the input shows the rest.
             // Recent directories in full; otherwise just the last
             // component, since the input shows the rest.
-            let name = if g.showing_recent { m.trim_end_matches('/') } else { m.trim_end_matches('/').rsplit('/').next().unwrap_or(m) };
-            let style = if g.sel == Some(i) { self.theme.select } else { self.theme.status };
+            let name = if g.showing_recent {
+                m.trim_end_matches('/')
+            } else {
+                m.trim_end_matches('/').rsplit('/').next().unwrap_or(m)
+            };
+            let style = if g.sel == Some(i) {
+                self.theme.select
+            } else {
+                self.theme.status
+            };
             let mut p = Painter::new(self.width);
             p.text(style, &format!("  {name}/"));
             if k == 0 && start > 0 {
@@ -1692,13 +1985,18 @@ impl Browser {
         let y = self.height.saturating_sub(1);
         let mut p = Painter::new(self.width);
         if self.help.is_some() {
-            p.text(self.theme.hint, " Up/Down/PgUp/PgDn scroll · any other key returns");
+            p.text(
+                self.theme.hint,
+                " Up/Down/PgUp/PgDn scroll · any other key returns",
+            );
             return p.finish(out, y, self.theme.text);
         }
         if let Some(f) = &self.find {
             let hint = match &self.message {
                 Some((m, _)) => format!("   {m}"),
-                None if f.input.is_empty() => "   words to look for in paths  ↑/↓ pick  Enter opens  Esc returns".into(),
+                None if f.input.is_empty() => {
+                    "   words to look for in paths  ↑/↓ pick  Enter opens  Esc returns".into()
+                }
                 None if f.total == 0 && !f.walking => "   (no matches)".into(),
                 None => String::new(),
             };
@@ -1798,7 +2096,11 @@ pub(crate) fn human_size(n: u64) -> String {
     for unit in ["K", "M", "G", "T", "P"] {
         v /= 1024.0;
         if v < 1000.0 {
-            return if v < 10.0 { format!("{v:.1}{unit}") } else { format!("{v:.0}{unit}") };
+            return if v < 10.0 {
+                format!("{v:.1}{unit}")
+            } else {
+                format!("{v:.0}{unit}")
+            };
         }
     }
     format!("{v:.0}E")
@@ -1808,12 +2110,18 @@ pub(crate) fn human_size(n: u64) -> String {
 /// else the year.
 fn short_time(t: SystemTime, now: SystemTime) -> String {
     let local = chrono::DateTime::<chrono::Local>::from(t);
-    let recent = now.duration_since(t).is_ok_and(|d| d < Duration::from_secs(183 * 24 * 60 * 60));
-    local.format(if recent { "%b %e %H:%M" } else { "%b %e  %Y" }).to_string()
+    let recent = now
+        .duration_since(t)
+        .is_ok_and(|d| d < Duration::from_secs(183 * 24 * 60 * 60));
+    local
+        .format(if recent { "%b %e %H:%M" } else { "%b %e  %Y" })
+        .to_string()
 }
 
 fn format_time(t: SystemTime) -> String {
-    chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string()
+    chrono::DateTime::<chrono::Local>::from(t)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 /// Entries listed by name in the rectangle `(x, y, w, rows)`, as the
@@ -1840,7 +2148,13 @@ fn draw_entries(
             if mark == Some(row) {
                 fill = theme.trail;
             }
-            p.text(style, &format!(" {}", truncate_right(&e.label(), w.saturating_sub(2).max(1))));
+            p.text(
+                style,
+                &format!(
+                    " {}",
+                    truncate_right(&e.label(), w.saturating_sub(2).max(1))
+                ),
+            );
         }
         p.finish(out, y + row, fill)?;
     }
@@ -1902,9 +2216,15 @@ mod tests {
         let recent = short_time(now - 30 * day, now);
         let old = short_time(now - 400 * day, now);
         let ahead = short_time(now + 2 * day, now);
-        assert!(recent.contains(':') && recent.chars().count() == 12, "{recent}");
+        assert!(
+            recent.contains(':') && recent.chars().count() == 12,
+            "{recent}"
+        );
         for d in [&old, &ahead] {
-            assert!(!d.contains(':') && d.chars().count() == 12 && d[8..].parse::<u32>().is_ok(), "{d}");
+            assert!(
+                !d.contains(':') && d.chars().count() == 12 && d[8..].parse::<u32>().is_ok(),
+                "{d}"
+            );
         }
     }
 
@@ -1952,13 +2272,22 @@ mod tests {
             b.refresh();
             labels(b)
         };
-        assert_eq!(order(&mut b, Sort::Ext), ["..", "Zeta/", "A.md", "c.rs", "b.txt"]);
-        assert_eq!(order(&mut b, Sort::Size), ["..", "Zeta/", "c.rs", "b.txt", "A.md"]);
+        assert_eq!(
+            order(&mut b, Sort::Ext),
+            ["..", "Zeta/", "A.md", "c.rs", "b.txt"]
+        );
+        assert_eq!(
+            order(&mut b, Sort::Size),
+            ["..", "Zeta/", "c.rs", "b.txt", "A.md"]
+        );
 
         b.sort = Sort::Name;
         b.show_hidden = true;
         b.refresh();
-        assert_eq!(labels(&b), ["..", "Zeta/", ".hidden", "A.md", "b.txt", "c.rs"]);
+        assert_eq!(
+            labels(&b),
+            ["..", "Zeta/", ".hidden", "A.md", "b.txt", "c.rs"]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1968,11 +2297,17 @@ mod tests {
         fs::create_dir_all(dir.join("alpha")).unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        assert_eq!(labels(&b), ["..", "alpha/", "Zeta/", "A.md", "b.txt", "c.rs"]);
+        assert_eq!(
+            labels(&b),
+            ["..", "alpha/", "Zeta/", "A.md", "b.txt", "c.rs"]
+        );
 
         b.on_key(key('R'));
         assert!(b.prefs().reverse());
-        assert_eq!(labels(&b), ["..", "Zeta/", "alpha/", "c.rs", "b.txt", "A.md"]);
+        assert_eq!(
+            labels(&b),
+            ["..", "Zeta/", "alpha/", "c.rs", "b.txt", "A.md"]
+        );
 
         let order = |b: &mut Browser, sort| {
             b.sort = sort;
@@ -1980,17 +2315,34 @@ mod tests {
             labels(b)
         };
         // Smallest first; extensions Z to A.
-        assert_eq!(order(&mut b, Sort::Size), ["..", "Zeta/", "alpha/", "A.md", "b.txt", "c.rs"]);
-        assert_eq!(order(&mut b, Sort::Ext), ["..", "Zeta/", "alpha/", "b.txt", "c.rs", "A.md"]);
+        assert_eq!(
+            order(&mut b, Sort::Size),
+            ["..", "Zeta/", "alpha/", "A.md", "b.txt", "c.rs"]
+        );
+        assert_eq!(
+            order(&mut b, Sort::Ext),
+            ["..", "Zeta/", "alpha/", "b.txt", "c.rs", "A.md"]
+        );
 
         // Lower case r toggles back.
         b.on_key(key('r'));
         assert!(!b.prefs().reverse());
-        assert_eq!(labels(&b), ["..", "alpha/", "Zeta/", "A.md", "c.rs", "b.txt"]);
+        assert_eq!(
+            labels(&b),
+            ["..", "alpha/", "Zeta/", "A.md", "c.rs", "b.txt"]
+        );
 
         // The setting carries over when the browser is reopened.
-        let b = Browser::new(&dir, false, Prefs::new(false).sorted(Sort::Size).reversed(true)).unwrap();
-        assert_eq!(labels(&b), ["..", "Zeta/", "alpha/", "A.md", "b.txt", "c.rs"]);
+        let b = Browser::new(
+            &dir,
+            false,
+            Prefs::new(false).sorted(Sort::Size).reversed(true),
+        )
+        .unwrap();
+        assert_eq!(
+            labels(&b),
+            ["..", "Zeta/", "alpha/", "A.md", "b.txt", "c.rs"]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2016,7 +2368,10 @@ mod tests {
         assert_eq!(b.entries[b.sel].name, "b.txt");
 
         let (files, idx) = b.file_list();
-        let names: Vec<_> = files.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let names: Vec<_> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["A.md", "a0.txt", "b.txt", "c.rs"]);
         assert_eq!(idx, 2);
 
@@ -2100,10 +2455,16 @@ mod tests {
         let mut screen = Vec::new();
         b.draw(&mut screen).unwrap();
         let screen = String::from_utf8_lossy(&screen);
-        assert!(screen.contains("Go to directory: ") && screen.contains("alpha/beta/"), "{screen}");
+        assert!(
+            screen.contains("Go to directory: ") && screen.contains("alpha/beta/"),
+            "{screen}"
+        );
         b.on_key(code(KeyCode::Enter));
         assert!(b.goto.is_none());
-        assert_eq!(b.dir, crate::paths::canonicalize(&dir.join("alpha/beta")).unwrap());
+        assert_eq!(
+            b.dir,
+            crate::paths::canonicalize(&dir.join("alpha/beta")).unwrap()
+        );
 
         // A file goes to its directory with the file selected; `q` is typed.
         b.on_key(key('j'));
@@ -2141,12 +2502,20 @@ mod tests {
         assert_eq!(b.entries[b.sel].name, "adir");
         b.on_key(key('e'));
         assert!(b.want_edit.is_none());
-        assert!(b.message.as_ref().is_some_and(|(m, err)| *err && m.contains("directory")));
+        assert!(
+            b.message
+                .as_ref()
+                .is_some_and(|(m, err)| *err && m.contains("directory"))
+        );
 
         b.on_key(down);
         b.on_key(key('e'));
         assert!(b.want_edit.is_none(), "warned first");
-        assert!(b.message.as_ref().is_some_and(|(m, _)| m.contains("doesn't look like a text file")));
+        assert!(
+            b.message
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("doesn't look like a text file"))
+        );
         b.on_key(key('E'));
         assert_eq!(b.want_edit.take(), Some(b.entries[b.sel].path.clone()));
 
@@ -2188,14 +2557,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             b.tick();
         }
-        assert_eq!(b.entries.len(), 5, "everything, while nothing is typed: {:?}", labels(&b));
+        assert_eq!(
+            b.entries.len(),
+            5,
+            "everything, while nothing is typed: {:?}",
+            labels(&b)
+        );
         press(&mut b, "B NOTE");
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(labels(&b), [format!("a{sep}b{sep}notes.md")]);
         // Enter opens it; the results stay for when the viewer closes.
         assert!(matches!(code(&mut b, KeyCode::Enter), Action::Open));
         let (files, idx) = b.file_list();
-        assert_eq!(files[idx], crate::paths::canonicalize(&dir.join("a/b/notes.md")).unwrap());
+        assert_eq!(
+            files[idx],
+            crate::paths::canonicalize(&dir.join("a/b/notes.md")).unwrap()
+        );
         b.refresh();
         assert_eq!(b.entries.len(), 1);
 
@@ -2224,13 +2601,21 @@ mod tests {
         let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
         let names = |b: &Browser, v: &[PathBuf]| -> Vec<String> {
             let _ = b;
-            v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+            v.iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
         };
         // Directories can't be tagged.
-        b.sel = b.entries.iter().position(|e| e.is_dir && e.name != "..").unwrap();
+        b.sel = b
+            .entries
+            .iter()
+            .position(|e| e.is_dir && e.name != "..")
+            .unwrap();
         press(&mut b, " ");
         assert!(b.tags.is_empty() && b.message.as_ref().is_some_and(|(_, e)| *e));
-        let files: Vec<usize> = (0..b.entries.len()).filter(|&i| !b.entries[i].is_dir).collect();
+        let files: Vec<usize> = (0..b.entries.len())
+            .filter(|&i| !b.entries[i].is_dir)
+            .collect();
         b.sel = files[2];
         press(&mut b, " ");
         b.sel = files[0];
@@ -2238,8 +2623,17 @@ mod tests {
         assert_eq!(b.sel, files[0] + 1, "moves down after tagging");
         let (list, idx) = b.file_list();
         assert_eq!(list.len(), 2);
-        assert_eq!(names(&b, &list), [b.entries[files[2]].name.clone(), b.entries[files[0]].name.clone()]);
-        assert_eq!(idx, 0, "the selection isn't tagged: start at the first tagged file");
+        assert_eq!(
+            names(&b, &list),
+            [
+                b.entries[files[2]].name.clone(),
+                b.entries[files[0]].name.clone()
+            ]
+        );
+        assert_eq!(
+            idx, 0,
+            "the selection isn't tagged: start at the first tagged file"
+        );
         b.sel = files[0];
         assert_eq!(b.file_list().1, 1);
         // Untag, then Esc clears the rest before it quits.
@@ -2259,7 +2653,11 @@ mod tests {
         let dir = crate::paths::canonicalize(&dir).unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false)).unwrap();
         press(&mut b, "-");
-        assert!(b.message.as_ref().is_some_and(|(m, _)| m.contains("No previous")));
+        assert!(
+            b.message
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("No previous"))
+        );
         b.chdir(dir.join("one/two"), None);
         press(&mut b, "-");
         assert_eq!(b.dir, dir);
@@ -2288,7 +2686,8 @@ mod tests {
         // finish, and that left nothing itself: a small count can start and
         // end within one draw, or end between a draw and the check after it.
         let give_up = Instant::now() + Duration::from_secs(5);
-        let busy = |b: &Browser| b.waiting() || b.pane_usage.as_ref().is_some_and(|u| !u.totals().done);
+        let busy =
+            |b: &Browser| b.waiting() || b.pane_usage.as_ref().is_some_and(|u| !u.totals().done);
         let mut settled = false;
         loop {
             out.clear();
@@ -2314,7 +2713,10 @@ mod tests {
     #[test]
     fn the_preview_scrolls_is_kept_and_hands_over_to_the_viewer() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("lyst-browser-preview-scroll-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "lyst-browser-preview-scroll-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let lines: String = (1..=100).map(|i| format!("{i}\n")).collect();
@@ -2329,7 +2731,10 @@ mod tests {
         let top = |b: &mut Browser| {
             let f = frame(b, 120, 12);
             let x = pane_x(b) + 1;
-            f.screen().contents_between(2, x, 2, x + 4).trim_end().to_string()
+            f.screen()
+                .contents_between(2, x, 2, x + 4)
+                .trim_end()
+                .to_string()
         };
         assert_eq!(b.entries[b.sel].name, "a.txt");
         assert_eq!(top(&mut b), "1");
@@ -2346,7 +2751,12 @@ mod tests {
         assert_eq!(top(&mut b), "1");
 
         // The wheel over the pane scrolls it; over the list it moves the selection.
-        let wheel = |kind, column| MouseEvent { kind, column, row: 3, modifiers: KeyModifiers::NONE };
+        let wheel = |kind, column| MouseEvent {
+            kind,
+            column,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        };
         assert!(b.on_mouse(wheel(MouseEventKind::ScrollDown, 90)).is_some());
         assert_eq!(top(&mut b), "4");
         assert_eq!(b.entries[b.sel].name, "a.txt");
@@ -2377,7 +2787,13 @@ mod tests {
         b.draw(&mut out).unwrap();
         assert!(!b.waiting());
         let x = pane_x(&b) + 1;
-        assert_eq!(crate::app::render(&out, 120, 12).screen().contents_between(2, x, 2, x + 4).trim_end(), "2");
+        assert_eq!(
+            crate::app::render(&out, 120, 12)
+                .screen()
+                .contents_between(2, x, 2, x + 4)
+                .trim_end(),
+            "2"
+        );
         // F5 forgets them.
         b.refresh();
         assert!(b.cache.is_empty() && b.pane.is_none());
@@ -2385,28 +2801,50 @@ mod tests {
 
     #[test]
     fn sounds_preview_as_their_waveform_over_their_metadata() {
-        let dir = std::env::temp_dir().join(format!("lyst-browser-preview-wave-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("lyst-browser-preview-wave-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tone.mp3"), dir.join("tone.mp3")).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tone.mp3"),
+            dir.join("tone.mp3"),
+        )
+        .unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
         let f = frame(&mut b, 120, 24);
         let x = pane_x(&b) + 1;
         // 21 rows: 7 of waveform (a quiet tone, so only the middle one is
         // filled), a blank row, then the table.
-        assert!(f.screen().contents_between(5, x, 5, 120).trim().chars().all(|c| c == '▀'));
+        assert!(
+            f.screen()
+                .contents_between(5, x, 5, 120)
+                .trim()
+                .chars()
+                .all(|c| c == '▀')
+        );
         assert!(f.screen().contents_between(5, x, 5, 120).contains('▀'));
-        assert!(f.screen().contents_between(10, x, 10, 120).starts_with("Section"), "{}", f.screen().contents());
+        assert!(
+            f.screen()
+                .contents_between(10, x, 10, 120)
+                .starts_with("Section"),
+            "{}",
+            f.screen().contents()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn images_are_drawn_in_color_with_half_blocks() {
-        let dir = std::env::temp_dir().join(format!("lyst-browser-preview-image-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("lyst-browser-preview-image-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg"), dir.join("photo.jpg")).unwrap();
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg"),
+            dir.join("photo.jpg"),
+        )
+        .unwrap();
         let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
         b.truecolor = true;
@@ -2415,7 +2853,10 @@ mod tests {
         let x = pane_x(&b) + 1;
         let cell = s.cell(2, x).unwrap();
         assert_eq!(cell.contents(), "▀");
-        assert!(matches!(cell.fgcolor(), vt100::Color::Rgb(..)) && matches!(cell.bgcolor(), vt100::Color::Rgb(..)));
+        assert!(
+            matches!(cell.fgcolor(), vt100::Color::Rgb(..))
+                && matches!(cell.bgcolor(), vt100::Color::Rgb(..))
+        );
         // 14 rows of picture (two thirds of 21), a blank row, then the table.
         assert_eq!(s.contents_between(15, x, 15, x + 1), "▀");
         assert!(s.contents_between(16, x - 1, 16, 120).trim().is_empty());
@@ -2425,7 +2866,10 @@ mod tests {
         b.truecolor = false;
         b.forget_previews();
         let f = frame(&mut b, 120, 24);
-        assert!(matches!(f.screen().cell(2, x).unwrap().fgcolor(), vt100::Color::Idx(16..=255)));
+        assert!(matches!(
+            f.screen().cell(2, x).unwrap().fgcolor(),
+            vt100::Color::Idx(16..=255)
+        ));
     }
 
     #[test]
@@ -2440,15 +2884,27 @@ mod tests {
         assert!(b.waiting());
         let s = crate::app::render(&out, 120, 12);
         let x = pane_x(&b);
-        assert_eq!(s.screen().contents_between(1, x, 1, 120).trim_end(), " Zeta");
+        assert_eq!(
+            s.screen().contents_between(1, x, 1, 120).trim_end(),
+            " Zeta"
+        );
         // Once read, it shows.
         let s = frame(&mut b, 120, 12);
         assert!(!b.waiting());
-        assert_eq!(s.screen().contents_between(1, x, 1, 120).trim_end(), " Zeta  0 entries  0 bytes");
+        assert_eq!(
+            s.screen().contents_between(1, x, 1, 120).trim_end(),
+            " Zeta  0 entries  0 bytes"
+        );
         // F5 rereads it.
         b.refresh();
         assert!(b.pane.is_none());
-        assert_eq!(frame(&mut b, 120, 12).screen().contents_between(1, x, 1, 120).trim_end(), " Zeta  0 entries  0 bytes");
+        assert_eq!(
+            frame(&mut b, 120, 12)
+                .screen()
+                .contents_between(1, x, 1, 120)
+                .trim_end(),
+            " Zeta  0 entries  0 bytes"
+        );
     }
 
     #[test]
@@ -2469,15 +2925,24 @@ mod tests {
         for row in 1..=10 {
             assert_eq!(s.contents_between(row, 49, row, 50), "│", "row {row}");
         }
-        assert_eq!(s.contents_between(1, 50, 1, 98).trim_end(), " Zeta  0 entries  0 bytes");
+        assert_eq!(
+            s.contents_between(1, 50, 1, 98).trim_end(),
+            " Zeta  0 entries  0 bytes"
+        );
         // The long name is cut off at the divider.
-        let row = (0..12).find(|&r| s.contents_between(r, 0, r, 10).contains("nnnn")).unwrap();
+        let row = (0..12)
+            .find(|&r| s.contents_between(r, 0, r, 10).contains("nnnn"))
+            .unwrap();
         assert!(s.contents_between(row, 0, row, 49).contains('…'));
 
         // It follows the selection.
         b.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         let f = frame(&mut b, 98, 12);
-        assert!(f.screen().contents_between(1, 50, 1, 98).starts_with(" A.md  "));
+        assert!(
+            f.screen()
+                .contents_between(1, 50, 1, 98)
+                .starts_with(" A.md  ")
+        );
         assert_eq!(f.screen().contents_between(2, 51, 2, 52), "1");
 
         // A click on the pane doesn't select anything; one on the list does.
@@ -2511,7 +2976,10 @@ mod tests {
         let f = frame(&mut b, 98, 10);
         assert_eq!(f.screen().contents_between(1, 20, 1, 21), "│");
         assert_eq!(f.screen().contents_between(1, 0, 1, 20).trim_end(), " ..");
-        assert_eq!(f.screen().contents_between(2, 0, 2, 20).trim_end(), " Zeta/");
+        assert_eq!(
+            f.screen().contents_between(2, 0, 2, 20).trim_end(),
+            " Zeta/"
+        );
         assert!(!frame(&mut b, 89, 10).screen().contents().contains('│'));
 
         // Turning it on in a narrow window says why it doesn't show.
@@ -2520,7 +2988,11 @@ mod tests {
         b.resize(80, 10);
         press(&mut b, "p");
         let f = frame(&mut b, 80, 10);
-        assert!(f.screen().contents_between(9, 0, 9, 80).contains("at least 90 columns"));
+        assert!(
+            f.screen()
+                .contents_between(9, 0, 9, 80)
+                .contains("at least 90 columns")
+        );
         assert!(frame(&mut b, 90, 10).screen().contents().contains('│'));
     }
 
@@ -2557,16 +3029,27 @@ mod tests {
         let row = |b: &mut Browser, w| {
             let f = frame(b, w, 8);
             let s = f.screen();
-            let r = (1..7).find(|&r| s.contents_between(r, 0, r, w).contains("a.txt")).unwrap();
-            (s.contents_between(r, 0, r, w), s.contents_between(7, 0, 7, w))
+            let r = (1..7)
+                .find(|&r| s.contents_between(r, 0, r, w).contains("a.txt"))
+                .unwrap();
+            (
+                s.contents_between(r, 0, r, w),
+                s.contents_between(7, 0, 7, w),
+            )
         };
         let (line, _) = row(&mut b, 38);
         assert!(cfg!(not(unix)) || line.contains("rw-r-----"), "{line}");
         let (line, bottom) = row(&mut b, 36);
-        assert!(!line.contains("rw-") && line.contains(":") && bottom.contains("Help"), "{line}");
+        assert!(
+            !line.contains("rw-") && line.contains(":") && bottom.contains("Help"),
+            "{line}"
+        );
         b.select_name("a.txt");
         let (line, bottom) = row(&mut b, 26);
-        assert!(line.trim_end().ends_with(" 600") && !line.contains(':'), "{line}");
+        assert!(
+            line.trim_end().ends_with(" 600") && !line.contains(':'),
+            "{line}"
+        );
         assert!(bottom.starts_with(" 600 bytes  "), "{bottom}");
         b.select_name("sub");
 
@@ -2580,7 +3063,13 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             let m = fs::metadata(dir.join("a.txt")).unwrap();
             let owner = crate::owners::owner_group(m.uid(), m.gid());
-            assert!(s.contains(&format!(" 600 bytes  {}", format_time(m.modified().unwrap()))) && s.contains(&format!("rw-r----- (640)  {owner}")), "{s}");
+            assert!(
+                s.contains(&format!(
+                    " 600 bytes  {}",
+                    format_time(m.modified().unwrap())
+                )) && s.contains(&format!("rw-r----- (640)  {owner}")),
+                "{s}"
+            );
         }
         #[cfg(not(unix))]
         assert!(s.contains(" 600 bytes  ") && !s.contains("(640)"), "{s}");
@@ -2605,7 +3094,12 @@ mod tests {
         b.draw(&mut out).unwrap();
         assert!(String::from_utf8_lossy(&out).contains("lyst file browser"));
         // The wheel scrolls it (not past the end); a click closes it.
-        let mouse = |kind| MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE };
+        let mouse = |kind| MouseEvent {
+            kind,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
         b.resize(80, 10);
         b.on_mouse(mouse(MouseEventKind::ScrollDown));
         assert_eq!(b.help, Some(3));
@@ -2633,7 +3127,10 @@ mod tests {
         let mut b = Browser::new(Path::new("samples"), false, Prefs::new(false)).unwrap();
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         b.on_key(key('/'));
-        assert!(matches!(b.on_key(key('q')), Action::None), "typed as part of a name");
+        assert!(
+            matches!(b.on_key(key('q')), Action::None),
+            "typed as part of a name"
+        );
         b.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(matches!(b.on_key(key('q')), Action::Quit));
         assert!(matches!(b.on_key(key('Q')), Action::Quit));
@@ -2657,8 +3154,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let line = b.usage_line(b.usage.as_ref().unwrap());
-        assert!(line.contains(" on disk (5000 in 2 files, 1 subdirectory)"), "{line}");
-        assert!(!line.contains("sub/"), "the selection is already highlighted: {line}");
+        assert!(
+            line.contains(" on disk (5000 in 2 files, 1 subdirectory)"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("sub/"),
+            "the selection is already highlighted: {line}"
+        );
         assert!(!line.contains('…'), "finished: {line}");
 
         // Moving to another entry drops the count from the bottom bar.
@@ -2683,7 +3186,10 @@ mod tests {
         }
         assert_eq!(b.entries[b.sel].name, "foo");
         assert!(b.message.is_none(), "nothing was opened: {:?}", b.message);
-        assert!(matches!(b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Action::Open));
+        assert!(matches!(
+            b.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Open
+        ));
         assert!(b.jump.is_none());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2715,11 +3221,18 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         let mut b = result.unwrap();
-        let entries: Vec<_> = b.entries.iter().map(|e| (e.name.as_str(), e.is_dir, e.size)).collect();
+        let entries: Vec<_> = b
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir, e.size))
+            .collect();
         assert!(entries.contains(&("a.txt", false, None)), "{entries:?}");
         // The listing's own file types still mark directories.
         assert!(entries.contains(&("sub", true, None)), "{entries:?}");
-        let (msg, is_error) = b.message.clone().expect("a message about the missing details");
+        let (msg, is_error) = b
+            .message
+            .clone()
+            .expect("a message about the missing details");
         assert!(is_error && msg.contains("can't examine 2 entries"), "{msg}");
 
         b.resize(80, 8);
@@ -2750,7 +3263,10 @@ mod tests {
         let title = |b: &mut Browser| {
             let f = frame(b, 98, 12);
             let x = pane_x(b);
-            f.screen().contents_between(1, x, 1, 98).trim_end().to_string()
+            f.screen()
+                .contents_between(1, x, 1, 98)
+                .trim_end()
+                .to_string()
         };
         // Everything under it, as the files' lengths add up.
         b.select_name("Zeta");
@@ -2775,7 +3291,12 @@ mod tests {
     #[test]
     fn sorted_by_size_or_date_the_list_beside_the_preview_shows_it() {
         let dir = columns_fixture("sorted-column");
-        let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true).sorted(Sort::Size)).unwrap();
+        let mut b = Browser::new(
+            &dir.join("Zeta"),
+            false,
+            Prefs::new(false).previewing(true).sorted(Sort::Size),
+        )
+        .unwrap();
         b.set_options(crate::app::test_options());
         // At 100 columns: the parent's 16, then the list, 20 plus the size.
         let f = frame(&mut b, 100, 12);
@@ -2791,10 +3312,19 @@ mod tests {
         assert_eq!(f.screen().contents_between(1, 51, 1, 52), "│");
         let now = short_time(SystemTime::now(), SystemTime::now());
         let day = &now[..6];
-        assert!(f.screen().contents_between(3, 17, 3, 51).contains(day), "{}", f.screen().contents_between(3, 17, 3, 51));
+        assert!(
+            f.screen().contents_between(3, 17, 3, 51).contains(day),
+            "{}",
+            f.screen().contents_between(3, 17, 3, 51)
+        );
         for sort in [Sort::Name, Sort::Ext] {
             b.sort = sort;
-            assert_eq!(frame(&mut b, 100, 12).screen().contents_between(1, 37, 1, 38), "│");
+            assert_eq!(
+                frame(&mut b, 100, 12)
+                    .screen()
+                    .contents_between(1, 37, 1, 38),
+                "│"
+            );
         }
         // The bottom line keeps the selection's details.
         b.sort = Sort::Date;
@@ -2810,9 +3340,15 @@ mod tests {
         assert!(b.grid().1 > 1);
         assert_eq!(b.entries[b.sel].name, "Alpha");
         code(&mut b, KeyCode::Right);
-        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "Zeta"));
+        assert_eq!(
+            (b.dir.as_path(), b.entries[b.sel].name.as_str()),
+            (dir.as_path(), "Zeta")
+        );
         code(&mut b, KeyCode::Left);
-        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "Alpha"));
+        assert_eq!(
+            (b.dir.as_path(), b.entries[b.sel].name.as_str()),
+            (dir.as_path(), "Alpha")
+        );
 
         // One column, as in a narrow window: they open and go up, as in the list.
         for d in [&dir, &dir.join("Alpha")] {
@@ -2826,29 +3362,45 @@ mod tests {
         frame(&mut b, 40, 12);
         assert_eq!(b.grid().1, 1);
         code(&mut b, KeyCode::Left);
-        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "Alpha"));
+        assert_eq!(
+            (b.dir.as_path(), b.entries[b.sel].name.as_str()),
+            (dir.as_path(), "Alpha")
+        );
 
         // Beside the preview, as in Finder's columns, it's a list, whatever
         // F4 says, and they go up and open.
         b.set_options(crate::app::test_options());
         b.preview = true;
         let f = frame(&mut b, 98, 12);
-        assert!(f.screen().contents_between(2, 0, 2, 49).starts_with(" Alpha/ "));
-        assert!(f.screen().contents_between(3, 0, 3, 49).starts_with(" Zeta/ "));
+        assert!(
+            f.screen()
+                .contents_between(2, 0, 2, 49)
+                .starts_with(" Alpha/ ")
+        );
+        assert!(
+            f.screen()
+                .contents_between(3, 0, 3, 49)
+                .starts_with(" Zeta/ ")
+        );
         code(&mut b, KeyCode::Right);
         assert_eq!(b.dir, dir.join("Alpha"));
         code(&mut b, KeyCode::Left);
         assert_eq!(b.dir, dir);
         code(&mut b, KeyCode::F(4));
         assert!(!b.prefs().wide);
-        assert!(b.message.as_ref().is_some_and(|(m, _)| m.contains("once the preview is off")));
+        assert!(
+            b.message
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("once the preview is off"))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn wide_windows_show_the_parent_folder_left_of_the_list() {
         let dir = columns_fixture("columns");
-        let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
+        let mut b =
+            Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
         // 100 columns: the parent's column is 16 wide; then the list, just
         // names, as wide as they need but at least 20; then the pane. Each
@@ -2859,15 +3411,29 @@ mod tests {
             assert_eq!(s.contents_between(row, 16, row, 17), "│", "row {row}");
             assert_eq!(s.contents_between(row, 37, row, 38), "│", "row {row}");
         }
-        let parent: Vec<String> = (1..=5).map(|r| s.contents_between(r, 0, r, 16).trim_end().to_string()).collect();
+        let parent: Vec<String> = (1..=5)
+            .map(|r| s.contents_between(r, 0, r, 16).trim_end().to_string())
+            .collect();
         assert_eq!(parent, [" Alpha/", " Zeta/", " A.md", " b.txt", " c.rs"]);
         // This folder is marked; its sibling isn't.
-        assert_ne!(s.cell(2, 3).unwrap().bgcolor(), s.cell(1, 3).unwrap().bgcolor());
-        assert_eq!(s.contents_between(1, 38, 1, 100).trim_end(), " sub  0 entries  0 bytes");
+        assert_ne!(
+            s.cell(2, 3).unwrap().bgcolor(),
+            s.cell(1, 3).unwrap().bgcolor()
+        );
+        assert_eq!(
+            s.contents_between(1, 38, 1, 100).trim_end(),
+            " sub  0 entries  0 bytes"
+        );
         // Just names, as in Finder; the bottom line has the selection's details.
-        let list: Vec<String> = (1..=4).map(|r| s.contents_between(r, 17, r, 37).trim_end().to_string()).collect();
+        let list: Vec<String> = (1..=4)
+            .map(|r| s.contents_between(r, 17, r, 37).trim_end().to_string())
+            .collect();
         assert_eq!(list, [" ..", " sub/", " one.txt", " two.txt"]);
-        assert!(s.contents_between(11, 0, 11, 100).starts_with(" 20"), "{}", s.contents_between(11, 0, 11, 100));
+        assert!(
+            s.contents_between(11, 0, 11, 100).starts_with(" 20"),
+            "{}",
+            s.contents_between(11, 0, 11, 100)
+        );
 
         // Below 100 columns, it's the list and the pane.
         let f = frame(&mut b, 99, 12);
@@ -2882,13 +3448,21 @@ mod tests {
         let f = frame(&mut b, 100, 12);
         let s = f.screen();
         assert_eq!(s.contents_between(1, 58, 1, 59), "│");
-        assert_eq!(s.contents_between(3, 17, 3, 58).trim_end(), format!(" {}…", "n".repeat(38)));
+        assert_eq!(
+            s.contents_between(3, 17, 3, 58).trim_end(),
+            format!(" {}…", "n".repeat(38))
+        );
         assert_eq!(s.contents_between(4, 17, 4, 58).trim_end(), " one.txt");
 
         // Not without the pane, nor while finding (matches are from many
         // folders), nor at the top of the file system.
         b.preview = false;
-        assert!(frame(&mut b, 100, 12).screen().contents_between(1, 0, 1, 10).starts_with(" .."));
+        assert!(
+            frame(&mut b, 100, 12)
+                .screen()
+                .contents_between(1, 0, 1, 10)
+                .starts_with(" ..")
+        );
         b.preview = true;
         press(&mut b, "F");
         assert!(b.parent_width().is_none());
@@ -2897,10 +3471,21 @@ mod tests {
         b.find = None;
         b.chdir(dir.join(".secret"), None);
         let f = frame(&mut b, 100, 12);
-        let parent: Vec<String> = (1..=3).map(|r| f.screen().contents_between(r, 0, r, 16).trim_end().to_string()).collect();
+        let parent: Vec<String> = (1..=3)
+            .map(|r| {
+                f.screen()
+                    .contents_between(r, 0, r, 16)
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
         assert_eq!(parent, [" .secret/", " Alpha/", " Zeta/"]);
-        assert_ne!(f.screen().cell(1, 3).unwrap().bgcolor(), f.screen().cell(2, 3).unwrap().bgcolor());
-        let mut root = Browser::new(Path::new("/"), false, Prefs::new(false).previewing(true)).unwrap();
+        assert_ne!(
+            f.screen().cell(1, 3).unwrap().bgcolor(),
+            f.screen().cell(2, 3).unwrap().bgcolor()
+        );
+        let mut root =
+            Browser::new(Path::new("/"), false, Prefs::new(false).previewing(true)).unwrap();
         root.set_options(crate::app::test_options());
         root.resize(100, 12);
         assert!(root.pane_area().is_some() && root.parent_width().is_none());
@@ -2910,13 +3495,25 @@ mod tests {
     #[test]
     fn folder_previews_are_sorted_as_the_list_is() {
         let dir = columns_fixture("columns-sort");
-        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true).sorted(Sort::Size)).unwrap();
+        let mut b = Browser::new(
+            &dir,
+            false,
+            Prefs::new(false).previewing(true).sorted(Sort::Size),
+        )
+        .unwrap();
         b.set_options(crate::app::test_options());
         b.select_name("Zeta");
         let shown = |b: &mut Browser| -> Vec<String> {
             let f = frame(b, 120, 12);
             let x = pane_x(b);
-            (2..=4).map(|r| f.screen().contents_between(r, x, r, 120).trim_end().to_string()).collect()
+            (2..=4)
+                .map(|r| {
+                    f.screen()
+                        .contents_between(r, x, r, 120)
+                        .trim_end()
+                        .to_string()
+                })
+                .collect()
         };
         assert_eq!(shown(&mut b), [" sub/", " two.txt", " one.txt"]);
         // Reversed, smallest first; folders still first.
@@ -2928,7 +3525,8 @@ mod tests {
     #[test]
     fn clicks_in_the_parent_folder_column() {
         let dir = columns_fixture("columns-click");
-        let mut b = Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
+        let mut b =
+            Browser::new(&dir.join("Zeta"), false, Prefs::new(false).previewing(true)).unwrap();
         b.set_options(crate::app::test_options());
         frame(&mut b, 130, 12);
         let click = |column, row| MouseEvent {
@@ -2947,7 +3545,10 @@ mod tests {
         // A file goes up to the parent and selects it.
         frame(&mut b, 130, 12);
         b.on_mouse(click(3, 4));
-        assert_eq!((b.dir.as_path(), b.entries[b.sel].name.as_str()), (dir.as_path(), "b.txt"));
+        assert_eq!(
+            (b.dir.as_path(), b.entries[b.sel].name.as_str()),
+            (dir.as_path(), "b.txt")
+        );
         // The list is offset by the parent's column.
         frame(&mut b, 130, 12);
         b.on_mouse(click(25, 3));
@@ -2963,7 +3564,10 @@ mod tests {
         code(&mut b, KeyCode::Enter);
         let (from, kept) = b.parent_list.as_ref().unwrap();
         assert_eq!(from, &dir);
-        assert_eq!(kept.iter().map(Entry::label).collect::<Vec<_>>(), ["Alpha/", "Zeta/", "A.md", "b.txt", "c.rs"]);
+        assert_eq!(
+            kept.iter().map(Entry::label).collect::<Vec<_>>(),
+            ["Alpha/", "Zeta/", "A.md", "b.txt", "c.rs"]
+        );
         // Going up, the new parent is read when it's shown; sorting rereads it.
         code(&mut b, KeyCode::Left);
         assert!(b.parent_list.is_none());

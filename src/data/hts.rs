@@ -7,9 +7,9 @@
 //! usual, inside BGZF compression. Records are converted from the start
 //! until the text reaches `MAX_TEXT`; the rest of the file isn't read.
 
-use super::{Kind, Table};
 #[cfg(test)]
 use super::MAX_TEXT;
+use super::{Kind, Table};
 use crate::archive::{Cancelable, Contents, Origin};
 use noodles::sam::alignment::io::Write as _;
 use noodles::vcf::variant::io::Write as _;
@@ -40,7 +40,10 @@ pub(crate) fn detect(origin: &Origin, head: &[u8]) -> Option<Kind> {
     if !head.starts_with(&[0x1f, 0x8b]) {
         return None;
     }
-    let inner = super::read_up_to(&mut flate2::read::MultiGzDecoder::new(origin.reader().ok()?), 4);
+    let inner = super::read_up_to(
+        &mut flate2::read::MultiGzDecoder::new(origin.reader().ok()?),
+        4,
+    );
     kind(&inner)
 }
 
@@ -51,7 +54,13 @@ fn is_raw(origin: &Origin) -> io::Result<bool> {
 }
 
 pub fn load(origin: &Origin, kind: Kind, cancel: &AtomicBool) -> io::Result<Contents> {
-    let src = BufReader::with_capacity(256 << 10, Cancelable { inner: origin.reader()?, cancel });
+    let src = BufReader::with_capacity(
+        256 << 10,
+        Cancelable {
+            inner: origin.reader()?,
+            cancel,
+        },
+    );
     let raw = is_raw(origin)?;
     let table = match (kind, raw) {
         (Kind::Bam, false) => bam_text(bam::io::Reader::new(src))?,
@@ -77,8 +86,12 @@ impl Ending {
     fn note(&self, one: &str, many: &str) -> Option<String> {
         let n = super::plural(self.records, one, many);
         match &self.error {
-            Some(e) => Some(format!("Showing the first {n}; the file can't be read past them: {e}")),
-            None if self.cut => Some(format!("Showing the first {n}; the rest is too large to show")),
+            Some(e) => Some(format!(
+                "Showing the first {n}; the file can't be read past them: {e}"
+            )),
+            None if self.cut => Some(format!(
+                "Showing the first {n}; the rest is too large to show"
+            )),
             None => None,
         }
     }
@@ -86,7 +99,10 @@ impl Ending {
     fn describe(&self, what: &str, one: &str, many: &str) -> String {
         let mut s = format!("{what}: {}", super::plural(self.records, one, many));
         if self.cut {
-            s += &format!(" (only the first {} are shown)", super::plural(self.records, one, many));
+            s += &format!(
+                " (only the first {} are shown)",
+                super::plural(self.records, one, many)
+            );
         }
         if let Some(e) = &self.error {
             s += &format!(" (reading stopped early: {e})");
@@ -97,7 +113,11 @@ impl Ending {
 
 impl Ending {
     fn new() -> Ending {
-        Ending { records: 0, cut: false, error: None }
+        Ending {
+            records: 0,
+            cut: false,
+            error: None,
+        }
     }
 
     /// Handles the result of reading a record: whether to convert it.
@@ -165,8 +185,11 @@ fn bcf_text<R: Read>(mut reader: bcf::io::Reader<R>) -> io::Result<Table> {
         }
     }
     let samples = header.sample_names().len();
-    let about =
-        format!("{}, {}", end.describe("BCF file", "variant", "variants"), super::plural(samples, "sample", "samples"));
+    let about = format!(
+        "{}, {}",
+        end.describe("BCF file", "variant", "variants"),
+        super::plural(samples, "sample", "samples")
+    );
     let text = writer.into_inner();
     // The eight fixed columns, then FORMAT and one per sample.
     let cols = 8 + if samples > 0 { samples + 1 } else { 0 };
@@ -249,7 +272,11 @@ mod tests {
         for compressed in [true, false] {
             let (kind, t) = table(bam(compressed));
             assert_eq!(kind, Some(Kind::Bam));
-            assert_eq!(std::str::from_utf8(&t.text).unwrap(), SAM_TEXT, "compressed: {compressed}");
+            assert_eq!(
+                std::str::from_utf8(&t.text).unwrap(),
+                SAM_TEXT,
+                "compressed: {compressed}"
+            );
             assert_eq!(t.about, "BAM file: 3 alignments, 2 reference sequences");
             assert_eq!(t.format, Some(crate::table::SAM.labeled("BAM")));
             assert_eq!(t.label, "BAM");
@@ -264,7 +291,12 @@ mod tests {
         let text = std::str::from_utf8(&t.text).unwrap();
         // BCF adds an IDX to each header record and may add PASS; the
         // records come back as they were.
-        let body = |s: &str| s.lines().filter(|l| !l.starts_with("##")).map(str::to_string).collect::<Vec<_>>();
+        let body = |s: &str| {
+            s.lines()
+                .filter(|l| !l.starts_with("##"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(body(text), body(VCF_TEXT), "{text}");
         assert!(text.starts_with("##fileformat=VCFv4.4\n"), "{text}");
         assert_eq!(t.about, "BCF file: 2 variants, 2 samples");
@@ -286,10 +318,22 @@ mod tests {
         let raw = bam(false);
         // Cut into the last record.
         let origin = Origin::Bytes(raw[..raw.len() - 5].to_vec().into());
-        let Contents::Table(t) = load(&origin, Kind::Bam, &AtomicBool::new(false)).unwrap() else { panic!() };
+        let Contents::Table(t) = load(&origin, Kind::Bam, &AtomicBool::new(false)).unwrap() else {
+            panic!()
+        };
         assert_eq!(t.rows, 2);
-        assert!(t.about.starts_with("BAM file: 2 alignments (reading stopped early: "), "{}", t.about);
-        assert!(t.note.as_ref().unwrap().starts_with("Showing the first 2 alignments; the file can't be read"));
+        assert!(
+            t.about
+                .starts_with("BAM file: 2 alignments (reading stopped early: "),
+            "{}",
+            t.about
+        );
+        assert!(
+            t.note
+                .as_ref()
+                .unwrap()
+                .starts_with("Showing the first 2 alignments; the file can't be read")
+        );
         // A header alone that's broken is an error.
         let origin = Origin::Bytes(raw[..10].to_vec().into());
         assert!(load(&origin, Kind::Bam, &AtomicBool::new(false)).is_err());
@@ -318,11 +362,15 @@ mod tests {
 #[test]
 #[ignore]
 fn make_sample_bcf() {
-    let mut reader = vcf::io::Reader::new(BufReader::new(std::fs::File::open("samples/variants.vcf").unwrap()));
+    let mut reader = vcf::io::Reader::new(BufReader::new(
+        std::fs::File::open("samples/variants.vcf").unwrap(),
+    ));
     let mut header = reader.read_header().unwrap();
     // BCF needs every filter declared; the VCF leaves LowQual out.
     use vcf::header::record::value::{Map, map::Filter};
-    header.filters_mut().insert("LowQual".into(), Map::<Filter>::new("Quality below 40"));
+    header
+        .filters_mut()
+        .insert("LowQual".into(), Map::<Filter>::new("Quality below 40"));
     let mut w = bcf::io::Writer::new(std::fs::File::create("samples/variants.bcf").unwrap());
     w.write_variant_header(&header).unwrap();
     for r in reader.records() {

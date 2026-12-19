@@ -8,8 +8,8 @@
 //! the like are read past, and shown only as what they are.
 
 use super::{Builder, Kind, Listing, Parts};
-use crate::compress::{self, Stop};
 use crate::archive::{Contents, Origin};
+use crate::compress::{self, Stop};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -62,7 +62,10 @@ pub(crate) fn might_be(head: &[u8]) -> bool {
 
 /// R's XDR format, alone (.rds) or after a workspace's magic (.RData).
 fn is_r_stream(b: &[u8]) -> bool {
-    let b = b.strip_prefix(b"RDX2\n").or_else(|| b.strip_prefix(b"RDX3\n")).unwrap_or(b);
+    let b = b
+        .strip_prefix(b"RDX2\n")
+        .or_else(|| b.strip_prefix(b"RDX3\n"))
+        .unwrap_or(b);
     b.starts_with(b"X\n\0\0\0\x02") || b.starts_with(b"X\n\0\0\0\x03")
 }
 
@@ -74,7 +77,12 @@ pub(crate) fn is_r(origin: &Origin, head: &[u8]) -> bool {
 
 /// Decompresses up to `limit` bytes of the file starting with `head`; more
 /// is an error, unless `limit` is small, when it's just where reading stops.
-fn decompress(origin: &Origin, head: &[u8], limit: usize, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+fn decompress(
+    origin: &Origin,
+    head: &[u8],
+    limit: usize,
+    cancel: &AtomicBool,
+) -> io::Result<Vec<u8>> {
     let codec = compress::detect(head);
     let probe = limit < 1024;
     let (bytes, stop, result) = compress::decode(origin, codec, limit, cancel)?;
@@ -85,7 +93,10 @@ fn decompress(origin: &Origin, head: &[u8], limit: usize, cancel: &AtomicBool) -
             crate::browser::human_size(limit as u64)
         ))),
         (None, Err(e)) if !probe => match codec {
-            Some(c) => Err(super::invalid(format!("{} data can't be decompressed: {e}", c.label()))),
+            Some(c) => Err(super::invalid(format!(
+                "{} data can't be decompressed: {e}",
+                c.label()
+            ))),
             None => Err(e),
         },
         _ => Ok(bytes),
@@ -97,8 +108,16 @@ pub fn load(origin: &Origin, cancel: &AtomicBool) -> io::Result<Contents> {
     if !might_be(&head) {
         return Err(super::invalid("not an R file"));
     }
-    let bytes = decompress(origin, &head, crate::archive::MAX_IN_MEMORY as usize, cancel)?;
-    let (workspace, stream) = match bytes.strip_prefix(b"RDX2\n").or_else(|| bytes.strip_prefix(b"RDX3\n")) {
+    let bytes = decompress(
+        origin,
+        &head,
+        crate::archive::MAX_IN_MEMORY as usize,
+        cancel,
+    )?;
+    let (workspace, stream) = match bytes
+        .strip_prefix(b"RDX2\n")
+        .or_else(|| bytes.strip_prefix(b"RDX3\n"))
+    {
         Some(rest) => (true, rest),
         None => (false, &bytes[..]),
     };
@@ -108,21 +127,36 @@ pub fn load(origin: &Origin, cancel: &AtomicBool) -> io::Result<Contents> {
     }
     // A workspace is a pairlist of its objects, by name.
     let named: Vec<(String, Arc<Obj>)> = match &obj.data {
-        Data::Pairs(p) => p.iter().map(|(t, o)| (t.clone().unwrap_or_default(), o.clone())).collect(),
+        Data::Pairs(p) => p
+            .iter()
+            .map(|(t, o)| (t.clone().unwrap_or_default(), o.clone()))
+            .collect(),
         Data::Null => Vec::new(),
         _ => return Err(super::invalid("not a readable R workspace")),
     };
     if let [(name, o)] = &named[..] {
         return Ok(contents(o, name, origin));
     }
-    let summary = format!("R workspace: {}", super::plural(named.len(), "object", "objects"));
+    let summary = format!(
+        "R workspace: {}",
+        super::plural(named.len(), "object", "objects")
+    );
     Ok(listed(summary, named, origin))
 }
 
 /// Parses R's XDR serialization of one object.
 fn parse(b: &[u8], cancel: &AtomicBool) -> io::Result<Arc<Obj>> {
-    let b = b.strip_prefix(b"X\n").ok_or_else(|| super::invalid("lyst reads only R's binary (XDR) format"))?;
-    let mut r = Reader { b, pos: 0, refs: Vec::new(), depth: 0, items: 0, cancel };
+    let b = b
+        .strip_prefix(b"X\n")
+        .ok_or_else(|| super::invalid("lyst reads only R's binary (XDR) format"))?;
+    let mut r = Reader {
+        b,
+        pos: 0,
+        refs: Vec::new(),
+        depth: 0,
+        items: 0,
+        cancel,
+    };
     let version = r.int()?;
     r.int()?; // R version that wrote it
     r.int()?; // oldest R version that can read it
@@ -130,7 +164,9 @@ fn parse(b: &[u8], cancel: &AtomicBool) -> io::Result<Arc<Obj>> {
         let n = r.count(1)?;
         r.take(n)?; // native encoding
     } else if version != 2 {
-        return Err(super::invalid(format!("R serialization version {version} isn't supported")));
+        return Err(super::invalid(format!(
+            "R serialization version {version} isn't supported"
+        )));
     }
     r.item()
 }
@@ -205,7 +241,11 @@ fn truncated() -> io::Error {
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> io::Result<&[u8]> {
-        let end = self.pos.checked_add(n).filter(|&e| e <= self.b.len()).ok_or_else(truncated)?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= self.b.len())
+            .ok_or_else(truncated)?;
         let s = &self.b[self.pos..end];
         self.pos = end;
         Ok(s)
@@ -256,7 +296,12 @@ impl Reader<'_> {
     fn item_with(&mut self, flags: i32) -> io::Result<Arc<Obj>> {
         let ty = flags & 0xff;
         let has_attr = flags & (1 << 9) != 0;
-        let other = |s: &'static str| Arc::new(Obj { data: Data::Other(s), attrs: Vec::new() });
+        let other = |s: &'static str| {
+            Arc::new(Obj {
+                data: Data::Other(s),
+                attrs: Vec::new(),
+            })
+        };
         let data = match ty {
             NILVALUE_SXP | NILSXP => return Ok(Arc::new(Obj::default())),
             EMPTYENV_SXP | BASEENV_SXP | GLOBALENV_SXP => return Ok(other("environment")),
@@ -268,11 +313,17 @@ impl Reader<'_> {
                     i => i,
                 };
                 let i = usize::try_from(i).ok().and_then(|i| i.checked_sub(1));
-                return i.and_then(|i| self.refs.get(i).cloned()).ok_or_else(|| super::invalid("not a readable R file (bad reference)"));
+                return i
+                    .and_then(|i| self.refs.get(i).cloned())
+                    .ok_or_else(|| super::invalid("not a readable R file (bad reference)"));
             }
             PERSISTSXP | PACKAGESXP | NAMESPACESXP => {
                 self.string_vec()?;
-                let o = other(if ty == PACKAGESXP { "package environment" } else { "namespace" });
+                let o = other(if ty == PACKAGESXP {
+                    "package environment"
+                } else {
+                    "namespace"
+                });
                 self.refs.push(o.clone());
                 return Ok(o);
             }
@@ -281,7 +332,10 @@ impl Reader<'_> {
                     Data::Char(s) => s.clone().unwrap_or_default(),
                     _ => String::new(),
                 };
-                let o = Arc::new(Obj { data: Data::Sym(name), attrs: Vec::new() });
+                let o = Arc::new(Obj {
+                    data: Data::Sym(name),
+                    attrs: Vec::new(),
+                });
                 self.refs.push(o.clone());
                 return Ok(o);
             }
@@ -299,7 +353,10 @@ impl Reader<'_> {
                 let info = self.item()?;
                 let state = self.item()?;
                 let attr = self.item()?;
-                return Ok(Arc::new(Obj { data: altrep(&info, &state)?, attrs: attr_list(&attr) }));
+                return Ok(Arc::new(Obj {
+                    data: altrep(&info, &state)?,
+                    attrs: attr_list(&attr),
+                }));
             }
             EXTPTRSXP => {
                 self.refs.push(other("external pointer"));
@@ -334,7 +391,11 @@ impl Reader<'_> {
             LGLSXP | INTSXP => {
                 let n = self.count(4)?;
                 let v = (0..n).map(|_| self.int()).collect::<io::Result<Vec<_>>>()?;
-                if ty == LGLSXP { Data::Lgl(v) } else { Data::Int(v) }
+                if ty == LGLSXP {
+                    Data::Lgl(v)
+                } else {
+                    Data::Int(v)
+                }
             }
             REALSXP => {
                 let n = self.count(8)?;
@@ -342,7 +403,11 @@ impl Reader<'_> {
             }
             CPLXSXP => {
                 let n = self.count(16)?;
-                Data::Cplx((0..n).map(|_| Ok((self.real()?, self.real()?))).collect::<io::Result<_>>()?)
+                Data::Cplx(
+                    (0..n)
+                        .map(|_| Ok((self.real()?, self.real()?)))
+                        .collect::<io::Result<_>>()?,
+                )
             }
             STRSXP => {
                 let n = self.count(4)?;
@@ -370,11 +435,21 @@ impl Reader<'_> {
                 Data::Other("bytecode")
             }
             CLASSREFSXP | GENERICREFSXP | ATTRLISTSXP | ATTRLANGSXP | BCREPDEF | BCREPREF => {
-                return Err(super::invalid(format!("not a readable R file (unexpected type {ty})")));
+                return Err(super::invalid(format!(
+                    "not a readable R file (unexpected type {ty})"
+                )));
             }
-            _ => return Err(super::invalid(format!("not a readable R file (unknown type {ty})"))),
+            _ => {
+                return Err(super::invalid(format!(
+                    "not a readable R file (unknown type {ty})"
+                )));
+            }
         };
-        let attrs = if has_attr { attr_list(&*self.item()?) } else { Vec::new() };
+        let attrs = if has_attr {
+            attr_list(&*self.item()?)
+        } else {
+            Vec::new()
+        };
         Ok(Arc::new(Obj { data, attrs }))
     }
 
@@ -446,7 +521,9 @@ impl Reader<'_> {
         for _ in 0..n {
             match self.int()? {
                 BCODESXP => self.bytecode(0)?,
-                t @ (LANGSXP | LISTSXP | BCREPDEF | BCREPREF | ATTRLANGSXP | ATTRLISTSXP) => self.bc_lang(t)?,
+                t @ (LANGSXP | LISTSXP | BCREPDEF | BCREPREF | ATTRLANGSXP | ATTRLISTSXP) => {
+                    self.bc_lang(t)?
+                }
                 _ => {
                     self.item()?;
                 }
@@ -492,7 +569,10 @@ impl Reader<'_> {
 /// Attributes from the pairlist they're stored as.
 fn attr_list(o: &Obj) -> Vec<(String, Arc<Obj>)> {
     match &o.data {
-        Data::Pairs(p) => p.iter().map(|(t, v)| (t.clone().unwrap_or_default(), v.clone())).collect(),
+        Data::Pairs(p) => p
+            .iter()
+            .map(|(t, v)| (t.clone().unwrap_or_default(), v.clone()))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -510,7 +590,9 @@ fn altrep(info: &Obj, state: &Obj) -> io::Result<Data> {
     let unsupported = || super::invalid(format!("lyst can't read R's {class} vectors"));
     let seq = |v: &[f64]| -> io::Result<(usize, f64, f64)> {
         match v {
-            [n, start, by] if *n >= 0.0 && *n <= (1u64 << 40) as f64 => Ok((*n as usize, *start, *by)),
+            [n, start, by] if *n >= 0.0 && *n <= (1u64 << 40) as f64 => {
+                Ok((*n as usize, *start, *by))
+            }
             _ => Err(unsupported()),
         }
     };
@@ -522,7 +604,11 @@ fn altrep(info: &Obj, state: &Obj) -> io::Result<Data> {
             }
             Data::Int(v) if v.len() == 3 => {
                 let (n, start, by) = (v[0].max(0) as usize, v[1], v[2]);
-                Data::Int((0..n).map(|i| start.wrapping_add(by.wrapping_mul(i as i32))).collect())
+                Data::Int(
+                    (0..n)
+                        .map(|i| start.wrapping_add(by.wrapping_mul(i as i32)))
+                        .collect(),
+                )
             }
             _ => return Err(unsupported()),
         },
@@ -573,7 +659,10 @@ fn attr<'a>(o: &'a Obj, name: &str) -> Option<&'a Obj> {
 
 fn strings(o: Option<&Obj>) -> Vec<String> {
     match o.map(|o| &o.data) {
-        Some(Data::Str(v)) => v.iter().map(|s| s.clone().unwrap_or_else(|| "NA".into())).collect(),
+        Some(Data::Str(v)) => v
+            .iter()
+            .map(|s| s.clone().unwrap_or_else(|| "NA".into()))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -608,7 +697,11 @@ fn dims(o: &Obj) -> Vec<usize> {
         _ => Vec::new(),
     };
     let product = d.iter().try_fold(1usize, |a, &n| a.checked_mul(n));
-    if product == Some(length(o)) { d } else { Vec::new() }
+    if product == Some(length(o)) {
+        d
+    } else {
+        Vec::new()
+    }
 }
 
 /// What R's `class()` would say.
@@ -641,15 +734,30 @@ fn is_frame(o: &Obj) -> bool {
 fn frame_rows(o: &Obj) -> (usize, Option<Vec<String>>) {
     match attr(o, "row.names").map(|r| &r.data) {
         // Automatic row names are stored compactly as c(NA, -n).
-        Some(Data::Int(v)) if v.len() == 2 && v[0] == NA_INT => (v[1].unsigned_abs() as usize, None),
+        Some(Data::Int(v)) if v.len() == 2 && v[0] == NA_INT => {
+            (v[1].unsigned_abs() as usize, None)
+        }
         Some(Data::Int(v)) => {
             let automatic = v.iter().enumerate().all(|(i, &x)| x as i64 == i as i64 + 1);
-            (v.len(), (!automatic).then(|| v.iter().map(|x| x.to_string()).collect()))
+            (
+                v.len(),
+                (!automatic).then(|| v.iter().map(|x| x.to_string()).collect()),
+            )
         }
         Some(Data::Str(v)) => {
             // "1", "2", ... as text (written so by some tools) is numbering too.
-            let automatic = v.iter().enumerate().all(|(i, s)| s.as_deref() == Some(&(i + 1).to_string()));
-            (v.len(), (!automatic).then(|| v.iter().map(|s| s.clone().unwrap_or_else(|| "NA".into())).collect()))
+            let automatic = v
+                .iter()
+                .enumerate()
+                .all(|(i, s)| s.as_deref() == Some(&(i + 1).to_string()));
+            (
+                v.len(),
+                (!automatic).then(|| {
+                    v.iter()
+                        .map(|s| s.clone().unwrap_or_else(|| "NA".into()))
+                        .collect()
+                }),
+            )
         }
         _ => match &o.data {
             Data::List(cols) => (cols.first().map_or(0, |c| length(c)), None),
@@ -666,7 +774,11 @@ fn size(o: &Obj) -> String {
     }
     let d = dims(o);
     if !d.is_empty() {
-        return d.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" × ");
+        return d
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(" × ");
     }
     match o.data {
         Data::Other(_) | Data::Sym(_) => String::new(),
@@ -682,12 +794,19 @@ fn cells(o: &Obj, n: usize) -> Vec<String> {
         && let Data::Int(codes) = &o.data
     {
         let levels = strings(attr(o, "levels"));
-        let level = |c: i32| usize::try_from(c).ok().and_then(|c| levels.get(c.checked_sub(1)?).cloned());
+        let level = |c: i32| {
+            usize::try_from(c)
+                .ok()
+                .and_then(|c| levels.get(c.checked_sub(1)?).cloned())
+        };
         codes.iter().map(|&c| level(c).unwrap_or_else(na)).collect()
     } else if inherits(o, "Date") {
         let days: Vec<Option<f64>> = match &o.data {
             Data::Real(v) => v.iter().map(|&x| x.is_finite().then_some(x)).collect(),
-            Data::Int(v) => v.iter().map(|&x| (x != NA_INT).then_some(x as f64)).collect(),
+            Data::Int(v) => v
+                .iter()
+                .map(|&x| (x != NA_INT).then_some(x as f64))
+                .collect(),
             _ => Vec::new(),
         };
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
@@ -699,13 +818,21 @@ fn cells(o: &Obj, n: usize) -> Vec<String> {
             })
             .collect()
     } else if inherits(o, "POSIXct") {
-        let tz = strings(attr(o, "tzone")).into_iter().next().unwrap_or_default();
+        let tz = strings(attr(o, "tzone"))
+            .into_iter()
+            .next()
+            .unwrap_or_default();
         let secs: Vec<Option<f64>> = match &o.data {
             Data::Real(v) => v.iter().map(|&x| x.is_finite().then_some(x)).collect(),
-            Data::Int(v) => v.iter().map(|&x| (x != NA_INT).then_some(x as f64)).collect(),
+            Data::Int(v) => v
+                .iter()
+                .map(|&x| (x != NA_INT).then_some(x as f64))
+                .collect(),
             _ => Vec::new(),
         };
-        secs.iter().map(|s| s.map_or_else(na, |s| datetime(s, &tz))).collect()
+        secs.iter()
+            .map(|s| s.map_or_else(na, |s| datetime(s, &tz)))
+            .collect()
     } else if inherits(o, "integer64")
         && let Data::Real(v) = &o.data
     {
@@ -726,7 +853,10 @@ fn cells(o: &Obj, n: usize) -> Vec<String> {
                     _ => "TRUE".into(),
                 })
                 .collect(),
-            Data::Int(v) => v.iter().map(|&x| if x == NA_INT { na() } else { x.to_string() }).collect(),
+            Data::Int(v) => v
+                .iter()
+                .map(|&x| if x == NA_INT { na() } else { x.to_string() })
+                .collect(),
             Data::Real(v) => v.iter().map(|&x| real(x)).collect(),
             Data::Cplx(v) => v
                 .iter()
@@ -751,7 +881,11 @@ fn cells(o: &Obj, n: usize) -> Vec<String> {
 }
 
 fn real(x: f64) -> String {
-    if is_na_real(x) { "NA".into() } else { super::number(x) }
+    if is_na_real(x) {
+        "NA".into()
+    } else {
+        super::number(x)
+    }
 }
 
 /// A POSIXct time: in local time if it was saved without a zone, as R
@@ -759,8 +893,14 @@ fn real(x: f64) -> String {
 fn datetime(secs: f64, tz: &str) -> String {
     let whole = secs.floor();
     let nanos = ((secs - whole) * 1e9).round().min(999_999_999.0) as u32;
-    let Some(t) = chrono::DateTime::from_timestamp(whole as i64, nanos) else { return "NA".into() };
-    let fmt = if nanos == 0 { "%Y-%m-%d %H:%M:%S" } else { "%Y-%m-%d %H:%M:%S%.3f" };
+    let Some(t) = chrono::DateTime::from_timestamp(whole as i64, nanos) else {
+        return "NA".into();
+    };
+    let fmt = if nanos == 0 {
+        "%Y-%m-%d %H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M:%S%.3f"
+    };
     match tz {
         "" => t.with_timezone(&chrono::Local).format(fmt).to_string(),
         "GMT" => format!("{} GMT", t.format(fmt)),
@@ -771,7 +911,10 @@ fn datetime(secs: f64, tz: &str) -> String {
 /// An element of a list, in a cell: its value if it's a single one, else
 /// what it is.
 fn summary(o: &Obj) -> String {
-    let atomic = matches!(o.data, Data::Lgl(_) | Data::Int(_) | Data::Real(_) | Data::Cplx(_) | Data::Str(_) | Data::Raw(_));
+    let atomic = matches!(
+        o.data,
+        Data::Lgl(_) | Data::Int(_) | Data::Real(_) | Data::Cplx(_) | Data::Str(_) | Data::Raw(_)
+    );
     if atomic && length(o) == 1 && dims(o).is_empty() {
         return cells(o, 1).remove(0);
     }
@@ -789,7 +932,10 @@ pub(crate) fn contents(obj: &Arc<Obj>, name: &str, origin: &Origin) -> Contents 
         return table(frame(obj), &what(class_name(obj)));
     }
     let d = dims(obj);
-    let atomic = matches!(obj.data, Data::Lgl(_) | Data::Int(_) | Data::Real(_) | Data::Cplx(_) | Data::Str(_) | Data::Raw(_));
+    let atomic = matches!(
+        obj.data,
+        Data::Lgl(_) | Data::Int(_) | Data::Real(_) | Data::Cplx(_) | Data::Str(_) | Data::Raw(_)
+    );
     if d.len() == 2 && (atomic || matches!(obj.data, Data::List(_))) {
         return table(matrix(obj, d[0], d[1]), &what(class_name(obj)));
     }
@@ -803,9 +949,17 @@ pub(crate) fn contents(obj: &Arc<Obj>, name: &str, origin: &Origin) -> Contents 
                 // A one-dimensional array's names are its dimnames.
                 names = strings(dn.first().map(|n| &**n));
             }
-            let mut b = if names.is_empty() { Builder::new([name]) } else { Builder::new(["name", name]) };
+            let mut b = if names.is_empty() {
+                Builder::new([name])
+            } else {
+                Builder::new(["name", name])
+            };
             for (i, v) in cells(obj, n).into_iter().enumerate() {
-                let more = if names.is_empty() { b.row([v]) } else { b.row([names.get(i).cloned().unwrap_or_default(), v]) };
+                let more = if names.is_empty() {
+                    b.row([v])
+                } else {
+                    b.row([names.get(i).cloned().unwrap_or_default(), v])
+                };
                 if !more {
                     break;
                 }
@@ -816,9 +970,17 @@ pub(crate) fn contents(obj: &Arc<Obj>, name: &str, origin: &Origin) -> Contents 
     }
     if matches!(obj.data, Data::Other("S4 object")) {
         // An S4 object's slots are its attributes.
-        let slots: Vec<(String, Arc<Obj>)> =
-            obj.attrs.iter().filter(|(n, _)| n != "class").map(|(n, o)| (format!("@{n}"), o.clone())).collect();
-        let summary = format!("R {} {name} (S4): {}", class_name(obj), super::plural(slots.len(), "slot", "slots"));
+        let slots: Vec<(String, Arc<Obj>)> = obj
+            .attrs
+            .iter()
+            .filter(|(n, _)| n != "class")
+            .map(|(n, o)| (format!("@{n}"), o.clone()))
+            .collect();
+        let summary = format!(
+            "R {} {name} (S4): {}",
+            class_name(obj),
+            super::plural(slots.len(), "slot", "slots")
+        );
         return listed(summary, slots, origin);
     }
     let elements: Option<Vec<Arc<Obj>>> = match &obj.data {
@@ -829,23 +991,37 @@ pub(crate) fn contents(obj: &Arc<Obj>, name: &str, origin: &Origin) -> Contents 
     if let Some(elements) = elements {
         let mut names = strings(attr(obj, "names"));
         if let Data::Pairs(v) = &obj.data {
-            names = v.iter().map(|(t, _)| t.clone().unwrap_or_default()).collect();
+            names = v
+                .iter()
+                .map(|(t, _)| t.clone().unwrap_or_default())
+                .collect();
         }
         let named = elements
             .into_iter()
             .enumerate()
             .map(|(i, o)| {
-                let n = names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("[[{}]]", i + 1));
+                let n = names
+                    .get(i)
+                    .filter(|n| !n.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| format!("[[{}]]", i + 1));
                 (n, o)
             })
             .collect::<Vec<_>>();
-        let summary = format!("R {} {name}: {}", class_name(obj), super::plural(named.len(), "element", "elements"));
+        let summary = format!(
+            "R {} {name}: {}",
+            class_name(obj),
+            super::plural(named.len(), "element", "elements")
+        );
         return listed(summary, named, origin);
     }
     let text = match &obj.data {
         Data::Null => format!("{name} is NULL\n"),
         Data::Sym(s) => format!("{name} is the R name `{s}`\n"),
-        _ => format!("{name} is an R {}, which lyst doesn't show\n", class_name(obj)),
+        _ => format!(
+            "{name} is an R {}, which lyst doesn't show\n",
+            class_name(obj)
+        ),
     };
     Contents::Bytes(text.into_bytes())
 }
@@ -865,21 +1041,37 @@ fn listed(summary: String, named: Vec<(String, Arc<Obj>)>, origin: &Origin) -> C
 }
 
 fn frame(o: &Obj) -> Builder {
-    let Data::List(cols) = &o.data else { unreachable!() };
+    let Data::List(cols) = &o.data else {
+        unreachable!()
+    };
     let (n, row_names) = frame_rows(o);
     // No more rows than the columns have values (or row names, when
     // there are no columns), whatever the row names claim.
     let longest = cols.iter().map(|c| length(c)).max().unwrap_or(n);
-    let n = n.min(longest).min(row_names.as_ref().map_or(usize::MAX, |r| r.len()));
+    let n = n
+        .min(longest)
+        .min(row_names.as_ref().map_or(usize::MAX, |r| r.len()));
     let names = strings(attr(o, "names"));
-    let header = row_names.is_some().then(String::new).into_iter().chain(
-        (0..cols.len()).map(|i| names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("V{}", i + 1))),
-    );
+    let header = row_names
+        .is_some()
+        .then(String::new)
+        .into_iter()
+        .chain((0..cols.len()).map(|i| {
+            names
+                .get(i)
+                .filter(|n| !n.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("V{}", i + 1))
+        }));
     let mut b = Builder::new(header);
     let columns: Vec<Vec<String>> = cols.iter().map(|c| cells(c, n)).collect();
     for r in 0..n {
         let label = row_names.as_ref().map(|names| names[r].clone());
-        if !b.row(label.into_iter().chain(columns.iter().map(|c| c[r].clone()))) {
+        if !b.row(
+            label
+                .into_iter()
+                .chain(columns.iter().map(|c| c[r].clone())),
+        ) {
             break;
         }
     }
@@ -896,12 +1088,21 @@ fn matrix(o: &Obj, rows: usize, cols: usize) -> Builder {
     let header = labeled
         .then(String::new)
         .into_iter()
-        .chain((0..cols).map(|c| col_names.get(c).cloned().unwrap_or_else(|| format!("[,{}]", c + 1))));
+        .chain((0..cols).map(|c| {
+            col_names
+                .get(c)
+                .cloned()
+                .unwrap_or_else(|| format!("[,{}]", c + 1))
+        }));
     let mut b = Builder::new(header);
     for r in 0..rows {
         let label = labeled.then(|| row_names.get(r).cloned().unwrap_or_default());
         // Column-major: element (r, c) is at r + c × rows.
-        if !b.row(label.into_iter().chain((0..cols).map(|c| values[r + c * rows].clone()))) {
+        if !b.row(
+            label
+                .into_iter()
+                .chain((0..cols).map(|c| values[r + c * rows].clone())),
+        ) {
             break;
         }
     }
@@ -990,7 +1191,9 @@ pub(crate) mod tests {
         }
         /// Starts a tagged pairlist cell (an attribute) named `tag`.
         pub fn tag(&mut self, tag: &str) -> &mut W {
-            self.flags(LISTSXP, false, true).int(SYMSXP).chars(Some(tag))
+            self.flags(LISTSXP, false, true)
+                .int(SYMSXP)
+                .chars(Some(tag))
         }
         pub fn end(&mut self) -> &mut W {
             self.int(NILVALUE_SXP)
@@ -1010,9 +1213,15 @@ pub(crate) mod tests {
         w.list(5, true);
         // id: compact_intseq 1:3
         w.int(ALTREP_SXP);
-        w.flags(LISTSXP, false, false).int(SYMSXP).chars(Some("compact_intseq"));
-        w.flags(LISTSXP, false, false).int(SYMSXP).chars(Some("base"));
-        w.flags(LISTSXP, false, false).ints(INTSXP, &[13], false).end();
+        w.flags(LISTSXP, false, false)
+            .int(SYMSXP)
+            .chars(Some("compact_intseq"));
+        w.flags(LISTSXP, false, false)
+            .int(SYMSXP)
+            .chars(Some("base"));
+        w.flags(LISTSXP, false, false)
+            .ints(INTSXP, &[13], false)
+            .end();
         w.reals(&[3.0, 1.0, 1.0], false);
         w.end();
         // g: factor
@@ -1027,7 +1236,10 @@ pub(crate) mod tests {
         // s
         w.strs(&[Some("p"), None, Some("r")], false);
         // attributes: names, class, row.names
-        w.tag("names").strs(&[Some("id"), Some("g"), Some("x"), Some("d"), Some("s")], false);
+        w.tag("names").strs(
+            &[Some("id"), Some("g"), Some("x"), Some("d"), Some("s")],
+            false,
+        );
         w.tag("class").strs(&[Some("data.frame")], false);
         w.tag("row.names").ints(INTSXP, &[NA_INT, -3], false);
         w.end();
@@ -1053,7 +1265,10 @@ pub(crate) mod tests {
     #[test]
     fn data_frame_with_factor_dates_and_na() {
         let (text, about) = table_of(show(&frame_rds(), "df"));
-        assert_eq!(text, "id\tg\tx\td\ts\n1\ta\t1.5\t2024-01-01\tp\n2\tb\tNA\tNA\tNA\n3\ta\t3\t2024-03-01\tr\n");
+        assert_eq!(
+            text,
+            "id\tg\tx\td\ts\n1\ta\t1.5\t2024-01-01\tp\n2\tb\tNA\tNA\tNA\n3\ta\t3\t2024-03-01\tr\n"
+        );
         assert_eq!(about, "R data.frame df: 3 rows × 5 columns");
     }
 
@@ -1062,14 +1277,19 @@ pub(crate) mod tests {
         let mut w = W::rds();
         w.ints(INTSXP, &[1, 2, 3, 4, 5, 6], true);
         w.tag("dim").ints(INTSXP, &[2, 3], false);
-        w.tag("dimnames").list(2, false).strs(&[Some("r1"), Some("r2")], false).strs(&[Some("a"), Some("b"), Some("c")], false);
+        w.tag("dimnames")
+            .list(2, false)
+            .strs(&[Some("r1"), Some("r2")], false)
+            .strs(&[Some("a"), Some("b"), Some("c")], false);
         w.end();
         let (text, _) = table_of(show(&w.0, "m"));
         assert_eq!(text, "\ta\tb\tc\nr1\t1\t3\t5\nr2\t2\t4\t6\n");
 
         let mut w = W::rds();
         w.ints(LGLSXP, &[1, 0, NA_INT], true);
-        w.tag("names").strs(&[Some("p"), Some("q"), Some("r")], false).end();
+        w.tag("names")
+            .strs(&[Some("p"), Some("q"), Some("r")], false)
+            .end();
         let (text, about) = table_of(show(&w.0, "v"));
         assert_eq!(text, "name\tv\np\tTRUE\nq\tFALSE\nr\tNA\n");
         assert!(about.starts_with("R logical v"));
@@ -1083,14 +1303,22 @@ pub(crate) mod tests {
         w.ints(INTSXP, &[1, 2], false);
         w.list(1, false).reals(&[1.0], false);
         w.int(GLOBALENV_SXP);
-        w.tag("names").strs(&[Some("a"), Some("b"), Some("")], false).end();
-        let Contents::Listing(text, index) = show(&w.0, "l") else { panic!("not listed") };
+        w.tag("names")
+            .strs(&[Some("a"), Some("b"), Some("")], false)
+            .end();
+        let Contents::Listing(text, index) = show(&w.0, "l") else {
+            panic!("not listed")
+        };
         assert_eq!(
             String::from_utf8(text).unwrap(),
             "# R list l: 3 elements\nClass\tSize\tName\ninteger\t2\ta\nlist\t1\tb\nenvironment\t\t[[3]]\n"
         );
-        let Parts::R(objs) = &index.parts else { panic!() };
-        let Contents::Bytes(b) = contents(&objs[2], "[[3]]", &origin()) else { panic!() };
+        let Parts::R(objs) = &index.parts else {
+            panic!()
+        };
+        let Contents::Bytes(b) = contents(&objs[2], "[[3]]", &origin()) else {
+            panic!()
+        };
         assert_eq!(b, b"[[3]] is an R environment, which lyst doesn't show\n");
     }
 
@@ -1102,7 +1330,9 @@ pub(crate) mod tests {
         w.0.extend(&W::rds().0);
         w.tag("a").reals(&[1.0, 2.0], false);
         w.tag("b").strs(&[Some("x")], true);
-        w.flags(LISTSXP, false, true).int(REFSXP | 1 << 8).ints(INTSXP, &[7], false);
+        w.flags(LISTSXP, false, true)
+            .int(REFSXP | 1 << 8)
+            .ints(INTSXP, &[7], false);
         w.end();
         w.end();
         let dir = std::env::temp_dir().join(format!("lyst-rdata-{}", std::process::id()));
@@ -1124,9 +1354,16 @@ pub(crate) mod tests {
         for p in [&plain, &gz, &bz, &xz] {
             let o = Origin::file(p).unwrap();
             assert_eq!(super::super::detect(&o), Some(Kind::R), "{}", p.display());
-            let Contents::Listing(text, index) = load(&o, &AtomicBool::new(false)).unwrap() else { panic!() };
-            assert_eq!(String::from_utf8(text).unwrap(), "# R workspace: 2 objects\nClass\tSize\tName\nnumeric\t2\ta\ncharacter\t1\tb\n");
-            let Parts::R(objs) = &index.parts else { panic!() };
+            let Contents::Listing(text, index) = load(&o, &AtomicBool::new(false)).unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                String::from_utf8(text).unwrap(),
+                "# R workspace: 2 objects\nClass\tSize\tName\nnumeric\t2\ta\ncharacter\t1\tb\n"
+            );
+            let Parts::R(objs) = &index.parts else {
+                panic!()
+            };
             assert_eq!(objs[1].attrs[0].0, "a", "the reference names the attribute");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1155,19 +1392,32 @@ pub(crate) mod tests {
     fn broken_input_is_an_error() {
         let rds = frame_rds();
         for cut in [3, 20, rds.len() / 2, rds.len() - 1] {
-            assert!(parse(&rds[..cut], &AtomicBool::new(false)).is_err(), "cut at {cut}");
+            assert!(
+                parse(&rds[..cut], &AtomicBool::new(false)).is_err(),
+                "cut at {cut}"
+            );
         }
         // A length larger than the file.
         let mut w = W::rds();
         w.int(REALSXP).int(i32::MAX);
-        assert!(parse(&w.0, &AtomicBool::new(false)).unwrap_err().to_string().contains("cut short"));
+        assert!(
+            parse(&w.0, &AtomicBool::new(false))
+                .unwrap_err()
+                .to_string()
+                .contains("cut short")
+        );
         // Nesting too deep.
         let mut w = W::rds();
         for _ in 0..1000 {
             w.list(1, false);
         }
         w.end();
-        assert!(parse(&w.0, &AtomicBool::new(false)).unwrap_err().to_string().contains("too deeply"));
+        assert!(
+            parse(&w.0, &AtomicBool::new(false))
+                .unwrap_err()
+                .to_string()
+                .contains("too deeply")
+        );
         assert!(!is_r_stream(b"X\n\0\0\0\x09"));
     }
 }

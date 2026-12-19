@@ -9,8 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub fn load(origin: &Origin, book: Book, cancel: &AtomicBool) -> io::Result<Contents> {
-    let reader = Cancelable { inner: origin.reader()?, cancel };
-    let err = |e: &dyn std::fmt::Display| super::invalid(format!("not a readable {} workbook: {e}", book.label()));
+    let reader = Cancelable {
+        inner: origin.reader()?,
+        cancel,
+    };
+    let err = |e: &dyn std::fmt::Display| {
+        super::invalid(format!("not a readable {} workbook: {e}", book.label()))
+    };
     let mut wb = match book {
         Book::Xlsx => Sheets::Xlsx(calamine::open_workbook_from_rs(reader).map_err(|e| err(&e))?),
         Book::Xlsb => Sheets::Xlsb(calamine::open_workbook_from_rs(reader).map_err(|e| err(&e))?),
@@ -45,9 +50,16 @@ pub fn load(origin: &Origin, book: Book, cancel: &AtomicBool) -> io::Result<Cont
         let t = tables.pop().unwrap().map_err(super::invalid)?;
         return Ok(Contents::Table(t));
     }
-    let mut summary = format!("{} workbook: {}", book.label(), super::plural(tables.len(), "sheet", "sheets"));
+    let mut summary = format!(
+        "{} workbook: {}",
+        book.label(),
+        super::plural(tables.len(), "sheet", "sheets")
+    );
     if others > 0 {
-        summary += &format!(" ({} not shown)", super::plural(others, "chart or macro sheet", "chart or macro sheets"));
+        summary += &format!(
+            " ({} not shown)",
+            super::plural(others, "chart or macro sheet", "chart or macro sheets")
+        );
     }
     listing.summary = summary;
     Ok(listing.finish(Kind::Book(book), origin, Parts::Sheets(tables)))
@@ -61,7 +73,8 @@ fn table(range: &calamine::Range<Data>, what: &str) -> Table {
         what += &format!(", from cell {}{}", column_name(c), r + 1);
     }
     let Some(first) = rows.next() else {
-        return Builder::new(Vec::<String>::new()).finish("spreadsheet", &format!("{what} (empty)"));
+        return Builder::new(Vec::<String>::new())
+            .finish("spreadsheet", &format!("{what} (empty)"));
     };
     let mut b = Builder::new(first.iter().map(cell));
     for row in rows {
@@ -104,8 +117,12 @@ fn cell(d: &Data) -> String {
             } else {
                 match dt.as_datetime() {
                     // A time of day alone is stored as a fraction of a day.
-                    Some(t) if (0.0..1.0).contains(&dt.as_f64()) => t.format("%H:%M:%S").to_string(),
-                    Some(t) if t.time() == chrono::NaiveTime::MIN => t.format("%Y-%m-%d").to_string(),
+                    Some(t) if (0.0..1.0).contains(&dt.as_f64()) => {
+                        t.format("%H:%M:%S").to_string()
+                    }
+                    Some(t) if t.time() == chrono::NaiveTime::MIN => {
+                        t.format("%Y-%m-%d").to_string()
+                    }
                     Some(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
                     None => super::number(dt.as_f64()),
                 }

@@ -127,7 +127,11 @@ fn is_sep(c: char) -> bool {
 }
 
 fn expand(input: &str, base: &Path) -> PathBuf {
-    let rest = if input == "~" { Some("") } else { input.strip_prefix('~').and_then(|r| r.strip_prefix(is_sep)) };
+    let rest = if input == "~" {
+        Some("")
+    } else {
+        input.strip_prefix('~').and_then(|r| r.strip_prefix(is_sep))
+    };
     if let (Some(rest), Some(h)) = (rest, crate::paths::home()) {
         return h.join(rest);
     }
@@ -144,7 +148,9 @@ fn suggestions(input: &str, base: &Path, show_hidden: bool) -> Vec<String> {
     let split = input.rfind(is_sep).map_or(0, |i| i + 1);
     let (dir, prefix) = input.split_at(split);
     let prefix = prefix.to_lowercase();
-    let Ok(rd) = fs::read_dir(expand(dir, base)) else { return Vec::new() };
+    let Ok(rd) = fs::read_dir(expand(dir, base)) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = rd
         .flatten()
         .filter_map(|e| {
@@ -163,7 +169,9 @@ fn suggestions(input: &str, base: &Path, show_hidden: bool) -> Vec<String> {
 /// Longest prefix shared by all the strings, ignoring case; taken from the
 /// first one.
 fn common_prefix(all: &[String]) -> String {
-    let Some(first) = all.first() else { return String::new() };
+    let Some(first) = all.first() else {
+        return String::new();
+    };
     let mut len = first.len();
     for s in &all[1..] {
         len = first
@@ -196,8 +204,16 @@ mod tests {
         let dir = tree("suggest");
         let p = DirPrompt::new(&dir, false, Vec::new());
         assert_eq!(p.matches, ["docs/", "Samples/", "scratch/", "src/"]);
-        assert_eq!(suggestions("s", &dir, false), ["Samples/", "scratch/", "src/"], "no setup.py");
-        assert_eq!(suggestions("S", &dir, false), ["Samples/", "scratch/", "src/"], "ignores case");
+        assert_eq!(
+            suggestions("s", &dir, false),
+            ["Samples/", "scratch/", "src/"],
+            "no setup.py"
+        );
+        assert_eq!(
+            suggestions("S", &dir, false),
+            ["Samples/", "scratch/", "src/"],
+            "ignores case"
+        );
         assert_eq!(suggestions(".", &dir, false), [".git/"]);
         assert!(suggestions("", &dir, true).contains(&".git/".to_string()));
         assert_eq!(suggestions("src/", &dir, false), ["src/bin/", "src/lib/"]);

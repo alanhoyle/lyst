@@ -49,7 +49,11 @@ impl Usage {
             walk(&root, &p);
             p.done.store(true, Relaxed);
         });
-        Usage { path: path.to_path_buf(), progress, reported: false }
+        Usage {
+            path: path.to_path_buf(),
+            progress,
+            reported: false,
+        }
     }
 
     pub fn totals(&self) -> Totals {
@@ -213,7 +217,10 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(t.files, 4, "three files and the symlink");
         assert!(t.bytes >= 15_000, "{t:?}");
-        assert!(t.bytes < 20_000, "the hard link wasn't counted twice: {t:?}");
+        assert!(
+            t.bytes < 20_000,
+            "the hard link wasn't counted twice: {t:?}"
+        );
         assert!(t.disk >= 15_000, "{t:?}");
 
         let file = finish(&Usage::start(&dir.join("one")));

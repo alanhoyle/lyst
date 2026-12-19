@@ -76,16 +76,25 @@ impl Bgzf {
                 if at == 0 {
                     return Err(crate::data::invalid("not a bgzip file"));
                 }
-                note = Some(format!("The bgzip data is damaged after {}", crate::compress::size(len as u64)));
+                note = Some(format!(
+                    "The bgzip data is damaged after {}",
+                    crate::compress::size(len as u64)
+                ));
                 break;
             };
             let Some(trailer) = data.get(at + size - 4..at + size) else {
-                note = Some(format!("The bgzip data is cut short after {}", crate::compress::size(len as u64)));
+                note = Some(format!(
+                    "The bgzip data is cut short after {}",
+                    crate::compress::size(len as u64)
+                ));
                 break;
             };
             let plain = u32::from_le_bytes(trailer.try_into().expect("4 bytes")) as usize;
             if plain > 0 {
-                blocks.push(Block { packed: at, plain: len });
+                blocks.push(Block {
+                    packed: at,
+                    plain: len,
+                });
                 len += plain;
             }
             at += size;
@@ -93,7 +102,13 @@ impl Bgzf {
                 return Err(crate::archive::canceled());
             }
         }
-        Ok(Bgzf { packed, blocks, len, note, cache: RefCell::new((HashMap::new(), VecDeque::new())) })
+        Ok(Bgzf {
+            packed,
+            blocks,
+            len,
+            note,
+            cache: RefCell::new((HashMap::new(), VecDeque::new())),
+        })
     }
 
     /// The length of the text.
@@ -111,7 +126,10 @@ impl Bgzf {
         let end = range.end.min(self.len);
         let start = range.start.min(end);
         let mut out = Vec::with_capacity(end - start);
-        let mut k = self.blocks.partition_point(|b| b.plain <= start).saturating_sub(1);
+        let mut k = self
+            .blocks
+            .partition_point(|b| b.plain <= start)
+            .saturating_sub(1);
         while out.len() < end - start {
             let b = self.blocks[k];
             let text = self.block(k, true);
@@ -170,7 +188,9 @@ impl Bgzf {
         let size = block_size(data).expect("mapped when opened");
         let xlen = u16::from_le_bytes([data[10], data[11]]) as usize;
         let mut text = Vec::with_capacity(want);
-        let ok = flate2::read::DeflateDecoder::new(&data[12 + xlen..size - 8]).read_to_end(&mut text).is_ok();
+        let ok = flate2::read::DeflateDecoder::new(&data[12 + xlen..size - 8])
+            .read_to_end(&mut text)
+            .is_ok();
         if !ok || text.len() != want {
             text = vec![b'?'; want];
         }
@@ -206,11 +226,14 @@ pub(crate) mod tests {
 
     /// One BGZF block holding `text`.
     pub(crate) fn block(text: &[u8]) -> Vec<u8> {
-        let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut deflated =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
         deflated.write_all(text).unwrap();
         let deflated = deflated.finish().unwrap();
         let bsize = (deflated.len() + 25) as u16;
-        let mut v = vec![0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0];
+        let mut v = vec![
+            0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0,
+        ];
         v.extend_from_slice(&bsize.to_le_bytes());
         v.extend_from_slice(&deflated);
         let mut crc = flate2::Crc::new();
@@ -221,8 +244,10 @@ pub(crate) mod tests {
     }
 
     /// The empty block `bgzip` ends a file with.
-    pub(crate) const EOF: [u8; 28] =
-        [0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    pub(crate) const EOF: [u8; 28] = [
+        0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+    ];
 
     /// `text` as `bgzip` would write it, but in blocks of `size` bytes.
     pub(crate) fn bgzip(text: &[u8], size: usize) -> Vec<u8> {
@@ -246,7 +271,11 @@ pub(crate) mod tests {
         // Every range reads as the text does, across block boundaries.
         for start in (0..text.len()).step_by(5) {
             for len in [0, 1, 6, 7, 8, 30] {
-                assert_eq!(&*g.read(start..start + len), &text[start..(start + len).min(text.len())], "{start}+{len}");
+                assert_eq!(
+                    &*g.read(start..start + len),
+                    &text[start..(start + len).min(text.len())],
+                    "{start}+{len}"
+                );
             }
         }
         assert_eq!(&*g.read(text.len()..text.len() + 9), b"");
@@ -288,7 +317,11 @@ pub(crate) mod tests {
         let packed = bgzip(b"first\nsecond\n", 6);
         let g = open(packed[..block(b"first\n").len() + 20].to_vec());
         assert_eq!(&*g.read(0..100), b"first\n");
-        assert!(g.note.as_deref().is_some_and(|n| n.contains("cut short")), "{:?}", g.note);
+        assert!(
+            g.note.as_deref().is_some_and(|n| n.contains("cut short")),
+            "{:?}",
+            g.note
+        );
 
         // Garbage after a block.
         let mut packed = block(b"good\n");
@@ -323,7 +356,9 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn real_bgzip_files_read_as_their_text() {
-        let (Ok(gz), Ok(plain)) = (std::env::var("BGZF"), std::env::var("PLAIN")) else { return };
+        let (Ok(gz), Ok(plain)) = (std::env::var("BGZF"), std::env::var("PLAIN")) else {
+            return;
+        };
         let plain = std::fs::read(plain).unwrap();
         let t = std::time::Instant::now();
         let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(gz).unwrap()).unwrap() };
@@ -335,7 +370,10 @@ pub(crate) mod tests {
         let mut at = 0usize;
         for k in 0..1000 {
             at = (at * 31 + k * 7_919_993) % plain.len();
-            assert_eq!(&*g.read(at..at + 200_000), &plain[at..(at + 200_000).min(plain.len())]);
+            assert_eq!(
+                &*g.read(at..at + 200_000),
+                &plain[at..(at + 200_000).min(plain.len())]
+            );
         }
         eprintln!("1000 reads of 200 KB in {:?}", t.elapsed());
         let t = std::time::Instant::now();

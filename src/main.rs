@@ -1,10 +1,10 @@
 mod app;
 mod archive;
 mod bgzf;
-mod data;
 mod browser;
 mod comic;
 mod compress;
+mod data;
 mod doc;
 mod encoding;
 mod external;
@@ -12,16 +12,16 @@ mod filecolors;
 mod findfiles;
 mod goto;
 mod highlight;
-mod job;
 mod history;
+mod job;
 #[cfg(unix)]
 mod owners;
 mod paths;
 mod picture;
-mod preview;
 mod preprocess;
-mod rows;
+mod preview;
 mod reformat;
+mod rows;
 mod rtf;
 mod scope;
 mod search;
@@ -29,8 +29,8 @@ mod settings;
 mod sound;
 mod table;
 mod themepick;
-mod usage;
 mod ui;
+mod usage;
 mod waveform;
 
 use app::{App, Options, Source};
@@ -195,7 +195,9 @@ fn arguments() -> Result<Vec<std::ffi::OsString>, String> {
     if args.iter().skip(1).any(|a| a == "--no-config") {
         return Ok(args);
     }
-    let Some(path) = settings::path() else { return Ok(args) };
+    let Some(path) = settings::path() else {
+        return Ok(args);
+    };
     let saved = settings::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if saved.is_empty() {
         return Ok(args);
@@ -204,11 +206,20 @@ fn arguments() -> Result<Vec<std::ffi::OsString>, String> {
     let alone = std::iter::once("lyst".to_string()).chain(saved.iter().cloned());
     match Cli::try_parse_from(alone) {
         Ok(c) if !c.files.is_empty() => {
-            return Err(format!("{}: only options belong in the settings file, not file names", path.display()));
+            return Err(format!(
+                "{}: only options belong in the settings file, not file names",
+                path.display()
+            ));
         }
         Ok(_) => {}
         Err(e) => {
-            let first = e.to_string().lines().next().unwrap_or_default().trim_start_matches("error: ").to_string();
+            let first = e
+                .to_string()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches("error: ")
+                .to_string();
             return Err(format!("{}: {first}", path.display()));
         }
     }
@@ -229,7 +240,8 @@ fn main() -> ExitCode {
     if cli.list_themes {
         // Samples of each theme only for people reading them, not for scripts.
         use std::io::IsTerminal;
-        let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+        let color =
+            io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
         let width = terminal::size().map_or(80, |(w, _)| w as usize);
         print!("{}", highlight::list_themes(color, width));
         return ExitCode::SUCCESS;
@@ -242,18 +254,26 @@ fn main() -> ExitCode {
     preprocess::set_feedback(preprocess::Feedback::Stderr);
     // Loading syntax definitions takes a moment; do it while we start up.
     std::thread::spawn(highlight::preload);
-    let highlight = match highlight::HlConfig::new(!cli.no_syntax, cli.theme.as_deref(), cli.syntax.as_deref()) {
-        Ok(h) => h,
-        Err(e) => {
-            eprintln!("lyst: {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let highlight =
+        match highlight::HlConfig::new(!cli.no_syntax, cli.theme.as_deref(), cli.syntax.as_deref())
+        {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("lyst: {e}");
+                return ExitCode::from(2);
+            }
+        };
 
     let mut sources: Vec<Source> = cli
         .files
         .iter()
-        .map(|p| if p.as_os_str() == "-" { Source::Stdin } else { Source::Path(p.clone()) })
+        .map(|p| {
+            if p.as_os_str() == "-" {
+                Source::Stdin
+            } else {
+                Source::Path(p.clone())
+            }
+        })
         .collect();
     let browse_dir = match cli.files.as_slice() {
         [] if io::stdin().is_terminal() => Some(PathBuf::from(".")),
@@ -279,8 +299,13 @@ fn main() -> ExitCode {
         octave_bands: cli.octave_bands,
     };
 
-    let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).reversed(cli.reverse_sort).hidden(cli.hidden)
-        .colored(!cli.no_ls_colors).previewing(cli.preview).preprocessing_previews(!cli.no_preview_preprocess);
+    let prefs = browser::Prefs::new(cli.wide)
+        .sorted(cli.sort)
+        .reversed(cli.reverse_sort)
+        .hidden(cli.hidden)
+        .colored(!cli.no_ls_colors)
+        .previewing(cli.preview)
+        .preprocessing_previews(!cli.no_preview_preprocess);
     if let Some(dir) = browse_dir {
         if !io::stdout().is_terminal() {
             eprintln!("lyst: the file browser needs a terminal");
@@ -309,7 +334,11 @@ fn main() -> ExitCode {
     let mut first = None;
     for (i, s) in sources.iter().enumerate() {
         // Follow mode shows the file as it is, to keep reading as it grows.
-        let loaded = if opts.follow && matches!(s, Source::Path(_)) { s.load() } else { s.open() };
+        let loaded = if opts.follow && matches!(s, Source::Path(_)) {
+            s.load()
+        } else {
+            s.open()
+        };
         match loaded {
             Ok(d) => {
                 first = Some((i, d));
@@ -318,7 +347,9 @@ fn main() -> ExitCode {
             Err(e) => eprintln!("lyst: {}: {e}", describe(s)),
         }
     }
-    let Some((idx, doc)) = first else { return ExitCode::FAILURE };
+    let Some((idx, doc)) = first else {
+        return ExitCode::FAILURE;
+    };
 
     let mut opts = opts;
     opts.follow &= matches!(sources[idx], Source::Path(_));
@@ -436,7 +467,12 @@ fn enter_terminal(mouse: bool) -> io::Result<()> {
     sound::allow();
     picture::screen_changed();
     preprocess::set_feedback(preprocess::Feedback::Screen);
-    execute!(io::stdout(), terminal::EnterAlternateScreen, terminal::DisableLineWrap, cursor::Hide)?;
+    execute!(
+        io::stdout(),
+        terminal::EnterAlternateScreen,
+        terminal::DisableLineWrap,
+        cursor::Hide
+    )?;
     if mouse {
         execute!(io::stdout(), event::EnableMouseCapture)?;
     }

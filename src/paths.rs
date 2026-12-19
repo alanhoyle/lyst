@@ -14,8 +14,18 @@ pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
 /// The home directory: `$HOME`, or on Windows (where it's usually unset)
 /// `%USERPROFILE%`.
 pub fn home() -> Option<PathBuf> {
-    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None })
+    let var = |k| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("HOME").or_else(|| {
+        if cfg!(windows) {
+            var("USERPROFILE")
+        } else {
+            None
+        }
+    })
 }
 
 /// Removes a `\\?\` prefix when the path means the same without it. Paths
@@ -45,8 +55,15 @@ mod tests {
     fn plain_drops_the_verbatim_prefix() {
         let p = |s: &str| plain(PathBuf::from(s));
         assert_eq!(p(r"\\?\C:\Users\me"), PathBuf::from(r"C:\Users\me"));
-        assert_eq!(p(r"\\?\UNC\server\share\x"), PathBuf::from(r"\\server\share\x"));
-        assert_eq!(p(r"\\?\Volume{abc}\x"), PathBuf::from(r"\\?\Volume{abc}\x"), "no drive letter");
+        assert_eq!(
+            p(r"\\?\UNC\server\share\x"),
+            PathBuf::from(r"\\server\share\x")
+        );
+        assert_eq!(
+            p(r"\\?\Volume{abc}\x"),
+            PathBuf::from(r"\\?\Volume{abc}\x"),
+            "no drive letter"
+        );
         let long = format!(r"\\?\C:\{}", "a".repeat(300));
         assert_eq!(p(&long), PathBuf::from(&long), "too long without it");
         assert_eq!(p("/usr/local"), PathBuf::from("/usr/local"));

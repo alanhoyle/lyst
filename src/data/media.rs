@@ -73,7 +73,10 @@ pub fn detect(head: &[u8]) -> Option<Media> {
         return None;
     }
     let mime = infer::get(head)?.mime_type();
-    FORMATS.iter().find(|f| f.0 == mime).map(|&(_, what, label)| Media { what, label })
+    FORMATS
+        .iter()
+        .find(|f| f.0 == mime)
+        .map(|&(_, what, label)| Media { what, label })
 }
 
 fn binary(head: &[u8]) -> bool {
@@ -93,14 +96,19 @@ pub fn load(origin: &Origin, m: Media) -> io::Result<Contents> {
     if let Err(e) = read
         && rows.0.len() <= 1
     {
-        return Err(super::invalid(format!("not a readable {} file: {e}", m.label)));
+        return Err(super::invalid(format!(
+            "not a readable {} file: {e}",
+            m.label
+        )));
     }
     let noun = match m.what {
         What::Image => "image",
         What::Audio => "audio",
         What::Video => "video",
     };
-    Ok(Contents::Table(Arc::new(rows.table(m.label, &format!("{} {noun} metadata", m.label)))))
+    Ok(Contents::Table(Arc::new(
+        rows.table(m.label, &format!("{} {noun} metadata", m.label)),
+    )))
 }
 
 /// Rows of section, field and value.
@@ -140,7 +148,9 @@ fn image(origin: &Origin, rows: &mut Rows) -> Result {
         return size.map(drop).map_err(|e| e.to_string());
     }
     // Formats without EXIF (GIF, BMP, ...) fail here; the size is enough.
-    let Ok(iter) = MediaParser::new().parse_exif(ms) else { return size.map(drop).map_err(|e| e.to_string()) };
+    let Ok(iter) = MediaParser::new().parse_exif(ms) else {
+        return size.map(drop).map_err(|e| e.to_string());
+    };
     let gps = iter.parse_gps().ok().flatten();
     for e in iter {
         let Some(v) = e.value() else { continue };
@@ -155,7 +165,9 @@ fn image(origin: &Origin, rows: &mut Rows) -> Result {
         };
         let field = match e.tag() {
             // Where other directories are in the file: no use to a reader.
-            nom_exif::TagOrCode::Tag(ExifTag::ExifOffset | ExifTag::GPSInfo | ExifTag::InteropOffset) => continue,
+            nom_exif::TagOrCode::Tag(
+                ExifTag::ExifOffset | ExifTag::GPSInfo | ExifTag::InteropOffset,
+            ) => continue,
             nom_exif::TagOrCode::Tag(t) => t.to_string(),
             nom_exif::TagOrCode::Unknown(c) => format!("Tag 0x{c:04x}"),
         };
@@ -254,7 +266,9 @@ fn video(origin: &Origin, rows: &mut Rows, m: Media) -> Result {
         return avi(origin, rows);
     }
     let ms = MediaSource::seekable(reader(origin)?).map_err(|e| e.to_string())?;
-    let track = MediaParser::new().parse_track(ms).map_err(|e| e.to_string());
+    let track = MediaParser::new()
+        .parse_track(ms)
+        .map_err(|e| e.to_string());
     if let Ok(t) = &track {
         if let Some(ms) = t.get(TrackInfoTag::DurationMs).and_then(number) {
             rows.add("Video", "Duration", duration(ms / 1000.0));
@@ -274,7 +288,13 @@ fn video(origin: &Origin, rows: &mut Rows, m: Media) -> Result {
                 rows.add("Video", name, value(v));
             }
         }
-        match t.gps_info().and_then(|g| Some((g.latitude_decimal()?, g.longitude_decimal()?, g.altitude_meters()))) {
+        match t.gps_info().and_then(|g| {
+            Some((
+                g.latitude_decimal()?,
+                g.longitude_decimal()?,
+                g.altitude_meters(),
+            ))
+        }) {
             Some((lat, lon, alt)) => rows.add("Video", "Position", position(lat, lon, alt)),
             // As recorded, in ISO 6709: "+35.9045-079.0469+123/".
             None => {
@@ -298,10 +318,19 @@ fn avi(origin: &Origin, rows: &mut Rows) -> Result {
         return Err("no AVI header".into());
     }
     let u32_at = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap());
-    let (frame_us, frames, streams, w, h) = (u32_at(32), u32_at(48), u32_at(56), u32_at(64), u32_at(68));
+    let (frame_us, frames, streams, w, h) =
+        (u32_at(32), u32_at(48), u32_at(56), u32_at(64), u32_at(68));
     if frame_us > 0 && frames > 0 {
-        rows.add("Video", "Duration", duration(frames as f64 * frame_us as f64 / 1e6));
-        rows.add("Video", "Frame rate", format!("{} fps", trimmed(1e6 / frame_us as f64, 3)));
+        rows.add(
+            "Video",
+            "Duration",
+            duration(frames as f64 * frame_us as f64 / 1e6),
+        );
+        rows.add(
+            "Video",
+            "Frame rate",
+            format!("{} fps", trimmed(1e6 / frame_us as f64, 3)),
+        );
     }
     rows.add("Video", "Frames", frames.to_string());
     rows.add("Video", "Dimensions", format!("{w} × {h}"));
@@ -334,8 +363,14 @@ fn value(v: &EntryValue) -> String {
         EntryValue::F32(x) => trimmed(*x as f64, 4),
         EntryValue::F64(x) => trimmed(*x, 4),
         EntryValue::Undefined(b) => bytes(b),
-        EntryValue::URationalArray(a) => list(a.iter().map(|r| ratio(r.numerator() as f64, r.denominator() as f64))),
-        EntryValue::IRationalArray(a) => list(a.iter().map(|r| ratio(r.numerator() as f64, r.denominator() as f64))),
+        EntryValue::URationalArray(a) => list(
+            a.iter()
+                .map(|r| ratio(r.numerator() as f64, r.denominator() as f64)),
+        ),
+        EntryValue::IRationalArray(a) => list(
+            a.iter()
+                .map(|r| ratio(r.numerator() as f64, r.denominator() as f64)),
+        ),
         EntryValue::U8Array(a) => list(a.iter().map(u8::to_string)),
         EntryValue::U16Array(a) => list(a.iter().map(u16::to_string)),
         EntryValue::U32Array(a) => list(a.iter().map(u32::to_string)),
@@ -356,25 +391,36 @@ fn ratio(n: f64, d: f64) -> String {
 /// A number with at most `places` decimals, without trailing zeros.
 fn trimmed(x: f64, places: usize) -> String {
     let s = format!("{x:.places$}");
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
 }
 
 /// Up to 16 values, separated by commas; a count if there are more.
 fn list(items: impl ExactSizeIterator<Item = String>) -> String {
     let n = items.len();
-    if n > 16 { format!("{n} values") } else { items.collect::<Vec<_>>().join(", ") }
+    if n > 16 {
+        format!("{n} values")
+    } else {
+        items.collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Bytes as text if they are (ExifVersion "0232", a UserComment after its
 /// character set code), else their size.
 fn bytes(b: &[u8]) -> String {
     let text = match b {
-        [b'A', b'S', b'C', b'I', b'I', 0, 0, 0, rest @ ..] | [0, 0, 0, 0, 0, 0, 0, 0, rest @ ..] => rest,
+        [b'A', b'S', b'C', b'I', b'I', 0, 0, 0, rest @ ..]
+        | [0, 0, 0, 0, 0, 0, 0, 0, rest @ ..] => rest,
         _ => b,
     };
     let text = text.strip_suffix(&[0]).unwrap_or(text);
     let trimmed = text.trim_ascii_end();
-    if trimmed.iter().all(|&c| (0x20..0x7f).contains(&c)) && (!trimmed.is_empty() || text.len() < b.len()) {
+    if trimmed.iter().all(|&c| (0x20..0x7f).contains(&c))
+        && (!trimmed.is_empty() || text.len() < b.len())
+    {
         String::from_utf8_lossy(trimmed).into_owned()
     } else {
         crate::compress::size(b.len() as u64)
@@ -384,8 +430,17 @@ fn bytes(b: &[u8]) -> String {
 /// A duration as h:mm:ss or m:ss, with tenths.
 fn duration(secs: f64) -> String {
     let tenths = (secs * 10.0).round() as u64;
-    let (h, m, s, t) = (tenths / 36000, tenths / 600 % 60, tenths / 10 % 60, tenths % 10);
-    if h > 0 { format!("{h}:{m:02}:{s:02}.{t}") } else { format!("{m}:{s:02}.{t}") }
+    let (h, m, s, t) = (
+        tenths / 36000,
+        tenths / 600 % 60,
+        tenths / 10 % 60,
+        tenths % 10,
+    );
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{t}")
+    } else {
+        format!("{m}:{s:02}.{t}")
+    }
 }
 
 /// A Rust identifier as words: "TrackTitle" as "Track title".
@@ -408,9 +463,27 @@ mod tests {
 
     #[test]
     fn detection_needs_binary_contents() {
-        assert_eq!(detect(b"\xff\xd8\xff\xe0\0\x10JFIF\0"), Some(Media { what: What::Image, label: "JPEG" }));
-        assert_eq!(detect(b"ID3\x04\0\0\0\0\0\x10"), Some(Media { what: What::Audio, label: "MP3" }));
-        assert_eq!(detect(b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom"), Some(Media { what: What::Video, label: "MP4" }));
+        assert_eq!(
+            detect(b"\xff\xd8\xff\xe0\0\x10JFIF\0"),
+            Some(Media {
+                what: What::Image,
+                label: "JPEG"
+            })
+        );
+        assert_eq!(
+            detect(b"ID3\x04\0\0\0\0\0\x10"),
+            Some(Media {
+                what: What::Audio,
+                label: "MP3"
+            })
+        );
+        assert_eq!(
+            detect(b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom"),
+            Some(Media {
+                what: What::Video,
+                label: "MP4"
+            })
+        );
         // Text beginning like a bitmap or an MP3 tag.
         assert_eq!(detect(b"BM is a text file"), None);
         assert_eq!(detect(b"ID3 tags explained"), None);
@@ -421,12 +494,21 @@ mod tests {
     #[test]
     fn values_read_naturally() {
         use nom_exif::URational;
-        assert_eq!(value(&EntryValue::URational(URational::new(1, 250))), "1/250");
+        assert_eq!(
+            value(&EntryValue::URational(URational::new(1, 250))),
+            "1/250"
+        );
         assert_eq!(value(&EntryValue::URational(URational::new(28, 10))), "2.8");
         assert_eq!(value(&EntryValue::URational(URational::new(72, 1))), "72");
-        assert_eq!(value(&EntryValue::URational(URational::new(1, 0))), "undefined");
+        assert_eq!(
+            value(&EntryValue::URational(URational::new(1, 0))),
+            "undefined"
+        );
         assert_eq!(value(&EntryValue::Undefined(b"0232".to_vec())), "0232");
-        assert_eq!(value(&EntryValue::Undefined(b"ASCII\0\0\0hello\0".to_vec())), "hello");
+        assert_eq!(
+            value(&EntryValue::Undefined(b"ASCII\0\0\0hello\0".to_vec())),
+            "hello"
+        );
         assert_eq!(value(&EntryValue::Undefined(vec![1, 2, 0xff])), "3 bytes");
         assert_eq!(value(&EntryValue::U8Array(vec![2, 2, 0, 0])), "2, 2, 0, 0");
         assert_eq!(value(&EntryValue::U16Array(vec![0; 20])), "20 values");
@@ -434,7 +516,9 @@ mod tests {
     }
 
     fn sample(name: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(name);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("samples")
+            .join(name);
         let origin = Origin::file(&path).unwrap();
         let head = super::super::read_up_to(&mut origin.reader().unwrap(), 512);
         let m = detect(&head).unwrap();
@@ -455,17 +539,25 @@ mod tests {
         ] {
             assert!(photo.lines().any(|l| l == row), "{row} in {photo}");
         }
-        assert!(!photo.contains("ExifOffset"), "pointers to other directories are left out");
+        assert!(
+            !photo.contains("ExifOffset"),
+            "pointers to other directories are left out"
+        );
         let song = sample("tone.mp3");
-        for row in
-            ["File\tFormat\tMP3", "Audio\tSample rate\t8000 Hz", "Audio\tChannels\t1 (mono)", "ID3v2\tTrack number\t1"]
-        {
+        for row in [
+            "File\tFormat\tMP3",
+            "Audio\tSample rate\t8000 Hz",
+            "Audio\tChannels\t1 (mono)",
+            "ID3v2\tTrack number\t1",
+        ] {
             assert!(song.lines().any(|l| l == row), "{row} in {song}");
         }
         let clip = sample("clip.mov");
-        for row in
-            ["File\tFormat\tQuickTime", "Video\tDuration\t0:01.0", "Video\tPosition\t35.904500, -79.046900 (123 m)"]
-        {
+        for row in [
+            "File\tFormat\tQuickTime",
+            "Video\tDuration\t0:01.0",
+            "Video\tPosition\t35.904500, -79.046900 (123 m)",
+        ] {
             assert!(clip.lines().any(|l| l == row), "{row} in {clip}");
         }
     }
@@ -484,6 +576,9 @@ mod tests {
         assert_eq!(duration(3723.0), "1:02:03.0");
         assert_eq!(words("TrackTitle"), "Track title");
         assert_eq!(words("CoverFront"), "Cover front");
-        assert_eq!(position(35.9045, -79.0469, Some(123.0)), "35.904500, -79.046900 (123 m)");
+        assert_eq!(
+            position(35.9045, -79.0469, Some(123.0)),
+            "35.904500, -79.046900 (123 m)"
+        );
     }
 }

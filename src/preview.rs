@@ -100,17 +100,21 @@ pub type Stamp = (Option<u64>, Option<std::time::SystemTime>);
 impl Preview {
     /// The preview of what was read from `path`, laid out for the `w` × `h`
     /// area at column `x`, row `y`.
-    pub fn new(path: PathBuf, loaded: Loaded, opts: &Options, (x, y, w, h): (usize, usize, usize, usize)) -> Preview {
+    pub fn new(
+        path: PathBuf,
+        loaded: Loaded,
+        opts: &Options,
+        (x, y, w, h): (usize, usize, usize, usize),
+    ) -> Preview {
         match loaded {
             Loaded::Doc(doc, size) => {
                 let note = doc.note.clone();
-                let converted =
-                    doc.compressed.is_some()
-                        || doc.archive.is_some()
-                        || doc.table.is_some()
-                        || doc.filter.is_some()
-                        || doc.converted.is_some()
-                        || doc.reformatted.is_some();
+                let converted = doc.compressed.is_some()
+                    || doc.archive.is_some()
+                    || doc.table.is_some()
+                    || doc.filter.is_some()
+                    || doc.converted.is_some()
+                    || doc.reformatted.is_some();
                 let complete = converted && note.is_none();
                 let app = App::preview(*doc, opts.clone(), x, y, w, h);
                 let mut about = app.view_labels().join("  ");
@@ -118,26 +122,62 @@ impl Preview {
                     about.push_str("  ");
                 }
                 about.push_str(&size);
-                Preview { path, about, note, complete, stamp: (None, None), content: Content::View(Box::new(app)) }
+                Preview {
+                    path,
+                    about,
+                    note,
+                    complete,
+                    stamp: (None, None),
+                    content: Content::View(Box::new(app)),
+                }
             }
             Loaded::Image(doc, picture, size) => {
                 let used = picture.rows.len() + 1;
                 let (pw, ph) = picture.size;
-                let about = format!("{}  {pw} × {ph}  {size}", doc.table.as_ref().map_or("image", |(f, _)| f.label));
-                let table = (h > used + 1).then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
-                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Image(picture, table) }
+                let about = format!(
+                    "{}  {pw} × {ph}  {size}",
+                    doc.table.as_ref().map_or("image", |(f, _)| f.label)
+                );
+                let table = (h > used + 1)
+                    .then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
+                Preview {
+                    path,
+                    about,
+                    note: None,
+                    complete: false,
+                    stamp: (None, None),
+                    content: Content::Image(picture, table),
+                }
             }
             Loaded::Cover(doc, picture, about) => {
                 let used = picture.rows.len() + 1;
-                let table = (h > used + 1).then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
-                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Image(picture, table) }
+                let table = (h > used + 1)
+                    .then(|| Box::new(App::preview(*doc, opts.clone(), x, y + used, w, h - used)));
+                Preview {
+                    path,
+                    about,
+                    note: None,
+                    complete: false,
+                    stamp: (None, None),
+                    content: Content::Image(picture, table),
+                }
             }
-            Loaded::Lines(about, lines) => {
-                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Lines(lines) }
-            }
-            Loaded::Dir(about, entries) => {
-                Preview { path, about, note: None, complete: false, stamp: (None, None), content: Content::Dir(entries) }
-            }
+            Loaded::Lines(about, lines) => Preview {
+                path,
+                about,
+                note: None,
+                complete: false,
+                stamp: (None, None),
+                content: Content::Lines(lines),
+            },
+            Loaded::Dir(about, entries) => Preview {
+                path,
+                about,
+                note: None,
+                complete: false,
+                stamp: (None, None),
+                content: Content::Dir(entries),
+            },
         }
     }
 }
@@ -156,7 +196,14 @@ pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loa
             Ok(mut l) => {
                 let count = l.entries.len();
                 let plus = if l.more { "+" } else { "" };
-                let about = format!("{count}{plus} {}", if count == 1 && !l.more { "entry" } else { "entries" });
+                let about = format!(
+                    "{count}{plus} {}",
+                    if count == 1 && !l.more {
+                        "entry"
+                    } else {
+                        "entries"
+                    }
+                );
                 l.entries.truncate(rows);
                 Loaded::Dir(about, l.entries)
             }
@@ -165,7 +212,14 @@ pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loa
     }
     if !meta.is_file() {
         // Reading a pipe could wait forever, and a device could be endless.
-        return lines(String::new(), vec![special_kind(&meta).into(), String::new(), "Enter reads it".into()]);
+        return lines(
+            String::new(),
+            vec![
+                special_kind(&meta).into(),
+                String::new(),
+                "Enter reads it".into(),
+            ],
+        );
     }
     let size = crate::compress::size(meta.len());
     if meta.len() > MAX_WHOLE
@@ -174,14 +228,21 @@ pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loa
         let text = format!("{kind}: too large to preview");
         return lines(size, vec![text, String::new(), "Enter to view it".into()]);
     }
-    let picture = crate::picture::is_image(path).then(|| crate::picture::load(path, cols, crate::picture::rows_for(rows)).ok()).flatten();
-    match crate::data::contained(|| crate::app::load_head(path, MAX_BYTES).map(crate::app::auto_reformat)) {
+    let picture = crate::picture::is_image(path)
+        .then(|| crate::picture::load(path, cols, crate::picture::rows_for(rows)).ok())
+        .flatten();
+    match crate::data::contained(|| {
+        crate::app::load_head(path, MAX_BYTES).map(crate::app::auto_reformat)
+    }) {
         Ok(doc) => match picture {
             Some(p) => Loaded::Image(Box::new(doc), p, size),
             None => match cover(&doc, (cols, rows)) {
                 Some((p, pages)) => {
                     let label = doc.archive.as_ref().map_or("comic", |a| a.kind.label());
-                    let about = format!("{label} comic  {}  {size}", crate::data::plural(pages, "page", "pages"));
+                    let about = format!(
+                        "{label} comic  {}  {size}",
+                        crate::data::plural(pages, "page", "pages")
+                    );
                     Loaded::Cover(Box::new(doc), p, about)
                 }
                 None => Loaded::Doc(Box::new(doc), size),
@@ -195,9 +256,15 @@ pub fn read(path: &Path, listing: &Listing, (cols, rows): (usize, usize)) -> Loa
 /// A comic book's cover, fitted to a pane `cells` in size, and its page
 /// count, if `doc` is a comic book's listing.
 fn cover(doc: &Document, (cols, rows): (usize, usize)) -> Option<(crate::picture::Picture, usize)> {
-    let index = doc.archive.as_ref().filter(|i| crate::comic::is_comic(&doc.name, i))?.clone();
+    let index = doc
+        .archive
+        .as_ref()
+        .filter(|i| crate::comic::is_comic(&doc.name, i))?
+        .clone();
     let pages = crate::comic::pages(&index).len();
-    let read = crate::preprocess::with_progress("Opening", &doc.name, move |cancel| crate::comic::cover(&index, cancel));
+    let read = crate::preprocess::with_progress("Opening", &doc.name, move |cancel| {
+        crate::comic::cover(&index, cancel)
+    });
     let bytes = read.ok()?.ok()??;
     let decoded = crate::picture::decode_bytes(&bytes).ok()?;
     Some((decoded.fit(cols, crate::picture::rows_for(rows)), pages))
@@ -208,7 +275,9 @@ fn read_whole(path: &Path) -> Option<&'static str> {
     use crate::data::Kind;
     let origin = crate::archive::Origin::file(path).ok()?;
     match crate::data::detect(&origin)? {
-        k @ (Kind::Book(_) | Kind::Npy | Kind::Npz | Kind::R) => Some(crate::archive::Kind::Data(k).label()),
+        k @ (Kind::Book(_) | Kind::Npy | Kind::Npz | Kind::R) => {
+            Some(crate::archive::Kind::Data(k).label())
+        }
         _ => None,
     }
 }
@@ -232,7 +301,13 @@ struct Running {
 
 impl Loader {
     pub fn new(limits: Limits) -> Loader {
-        Loader { limits, asked: None, running: None, threads: Arc::new(AtomicUsize::new(0)), started: 0 }
+        Loader {
+            limits,
+            asked: None,
+            running: None,
+            threads: Arc::new(AtomicUsize::new(0)),
+            started: 0,
+        }
     }
 
     /// Asks for `path`'s preview, dropping any other asked for.
@@ -300,21 +375,26 @@ impl Loader {
     fn start(&mut self, path: PathBuf, listing: Listing, cells: (usize, usize)) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let job = Job { cancel: cancel.clone(), limits: self.limits };
+        let job = Job {
+            cancel: cancel.clone(),
+            limits: self.limits,
+        };
         let threads = self.threads.clone();
         threads.fetch_add(1, Ordering::Relaxed);
         self.started += 1;
-        let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
-            struct Done(Arc<AtomicUsize>);
-            impl Drop for Done {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::Relaxed);
+        let spawned = std::thread::Builder::new()
+            .name("preview".into())
+            .spawn(move || {
+                struct Done(Arc<AtomicUsize>);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
-            }
-            let _done = Done(threads);
-            let loaded = crate::job::run(job, || read(&path, &listing, cells));
-            let _ = tx.send(loaded);
-        });
+                let _done = Done(threads);
+                let loaded = crate::job::run(job, || read(&path, &listing, cells));
+                let _ = tx.send(loaded);
+            });
         if spawned.is_err() {
             self.threads.fetch_sub(1, Ordering::Relaxed);
         }
@@ -342,7 +422,6 @@ fn special_kind(_: &fs::Metadata) -> &'static str {
     "Not a regular file"
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,9 +436,17 @@ mod tests {
 
     /// What `read` gives for `path` in a preview's job, `rows` rows high.
     fn read_rows(path: &Path, hidden: bool, rows: usize) -> Preview {
-        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let job = Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            limits: Limits::PREVIEW,
+        };
         let loaded = crate::job::run(job, || read(path, &Listing::plain(hidden), (40, rows)));
-        Preview::new(path.to_owned(), loaded, &crate::app::test_options(), (0, 0, 40, rows))
+        Preview::new(
+            path.to_owned(),
+            loaded,
+            &crate::app::test_options(),
+            (0, 0, 40, rows),
+        )
     }
 
     fn preview(path: &Path) -> Preview {
@@ -415,13 +502,27 @@ mod tests {
         assert!(p.about.starts_with("gzip  CSV"), "{}", p.about);
 
         // Decompressed only as far as a preview needs.
-        let big: Vec<u8> = (0..2_000_000).flat_map(|i: u32| format!("{i}\n").into_bytes()).collect();
+        let big: Vec<u8> = (0..2_000_000)
+            .flat_map(|i: u32| format!("{i}\n").into_bytes())
+            .collect();
         fs::write(d.join("big.txt.gz"), gz(&big)).unwrap();
         let p = preview(&d.join("big.txt.gz"));
-        assert!(p.note.as_deref().unwrap().starts_with("Showing the first 4.0M of the decompressed file"), "{:?}", p.note);
+        assert!(
+            p.note
+                .as_deref()
+                .unwrap()
+                .starts_with("Showing the first 4.0M of the decompressed file"),
+            "{:?}",
+            p.note
+        );
 
         let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
-        for (f, about) in [("reads.bam", "BAM"), ("project.zip", "zip"), ("study.xlsx", "xlsx"), ("tone.flac", "FLAC")] {
+        for (f, about) in [
+            ("reads.bam", "BAM"),
+            ("project.zip", "zip"),
+            ("study.xlsx", "xlsx"),
+            ("tone.flac", "FLAC"),
+        ] {
             let p = preview(&samples.join(f));
             assert!(viewed(&p), "{f}");
             assert!(p.about.contains(about), "{f}: {}", p.about);
@@ -433,13 +534,17 @@ mod tests {
         let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/photo.jpg");
         let p = read_rows(&photo, false, 21);
         assert_eq!(p.about, "JPEG  64 × 48  1344 bytes");
-        let Content::Image(picture, table) = &p.content else { panic!("not a picture") };
+        let Content::Image(picture, table) = &p.content else {
+            panic!("not a picture")
+        };
         // Two thirds of the rows: 14 rows of cells, 28 pixels down; 64 × 48
         // scaled to that is 37 × 28, within the 40 columns.
         assert_eq!((picture.rows.len(), picture.rows[0].len()), (14, 37));
         assert!(table.is_some());
         // A short pane has room for the picture only.
-        let Content::Image(picture, table) = read_rows(&photo, false, 6).content else { panic!() };
+        let Content::Image(picture, table) = read_rows(&photo, false, 6).content else {
+            panic!()
+        };
         assert_eq!(picture.rows.len(), 6);
         assert!(table.is_none());
     }
@@ -455,10 +560,21 @@ mod tests {
             tar.append_data(&mut h, format!("f{i}"), &[][..]).unwrap();
         }
         fs::write(d.join("many.tar"), tar.into_inner().unwrap()).unwrap();
-        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
-        let Loaded::Doc(doc, _) = crate::job::run(job, || read(&d.join("many.tar"), &Listing::plain(false), (40, 10))) else { panic!() };
+        let job = Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            limits: Limits::PREVIEW,
+        };
+        let Loaded::Doc(doc, _) = crate::job::run(job, || {
+            read(&d.join("many.tar"), &Listing::plain(false), (40, 10))
+        }) else {
+            panic!()
+        };
         let text = String::from_utf8_lossy(&doc.all()).into_owned();
-        assert!(text.contains("\n# Listing only the first 1000 entries\n"), "{}", &text[..200]);
+        assert!(
+            text.contains("\n# Listing only the first 1000 entries\n"),
+            "{}",
+            &text[..200]
+        );
         assert!(text.contains("f999\n") && !text.contains("f1000"));
     }
 
@@ -494,9 +610,18 @@ mod tests {
     fn named_pipes_are_not_opened() {
         let d = scratch("fifo");
         let fifo = d.join("p");
-        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         // Opening the pipe would wait for a writer forever.
-        assert_eq!(lines(&preview(&fifo)), ["A named pipe", "", "Enter reads it"]);
+        assert_eq!(
+            lines(&preview(&fifo)),
+            ["A named pipe", "", "Enter reads it"]
+        );
     }
 
     /// Polls `l` until it gives a preview, or panics after a few seconds.

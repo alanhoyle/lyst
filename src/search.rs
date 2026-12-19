@@ -1,8 +1,8 @@
 //! Text search over document bytes.
 
 use crate::doc::Document;
-use std::borrow::Cow;
 use regex::bytes::{Regex, RegexBuilder};
+use std::borrow::Cow;
 
 pub type Match = (usize, usize);
 
@@ -20,7 +20,11 @@ impl Search {
         if pattern.is_empty() {
             return Err("empty pattern".into());
         }
-        let src = if regex { pattern.to_string() } else { regex::escape(pattern) };
+        let src = if regex {
+            pattern.to_string()
+        } else {
+            regex::escape(pattern)
+        };
         let fold = !pattern.chars().any(char::is_uppercase);
         let re = RegexBuilder::new(&src)
             .case_insensitive(fold)
@@ -38,7 +42,11 @@ impl Search {
             .build()
             .parse(&src)
             .map_or(true, |h| matches_newline(&h));
-        Ok(Search { pattern: pattern.to_string(), re, spans_lines })
+        Ok(Search {
+            pattern: pattern.to_string(),
+            re,
+            spans_lines,
+        })
     }
 
     /// First match starting at or after `from`.
@@ -53,18 +61,30 @@ impl Search {
     /// would find, so a match may span lines as it does going forward.
     #[cfg(test)]
     pub fn backward(&self, doc: &Document, before: usize) -> Option<Match> {
-        self.backward_steps(doc, before, &mut |_| false).unwrap_or(None)
+        self.backward_steps(doc, before, &mut |_| false)
+            .unwrap_or(None)
     }
 
     /// `forward` in `doc`, reading about `PIECE` bytes of whole lines at a
     /// time and asking `stop` between pieces, with how far it's got. A
     /// pattern that can match a line break is searched for in the whole
     /// text at once.
-    pub fn forward_steps(&self, doc: &Document, from: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+    pub fn forward_steps(
+        &self,
+        doc: &Document,
+        from: usize,
+        stop: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<Match>, Stopped> {
         self.forward_in(doc, from, PIECE, stop)
     }
 
-    fn forward_in(&self, doc: &Document, from: usize, piece: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+    fn forward_in(
+        &self,
+        doc: &Document,
+        from: usize,
+        piece: usize,
+        stop: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<Match>, Stopped> {
         let len = doc.len();
         if self.spans_lines || from > len {
             return Ok(self.forward(&doc.read(0..len), from));
@@ -77,7 +97,11 @@ impl Search {
             // follows decides (`$`): the next piece looks at that.
             let end = doc_line_end(doc, at.saturating_add(piece));
             let (lo, hay) = window(doc, at, end);
-            if let Some(m) = self.re.find_at(&hay, at - lo).filter(|m| lo + m.start() < end || end == len) {
+            if let Some(m) = self
+                .re
+                .find_at(&hay, at - lo)
+                .filter(|m| lo + m.start() < end || end == len)
+            {
                 return Ok(Some((lo + m.start(), lo + m.end())));
             }
             if end == len {
@@ -92,11 +116,22 @@ impl Search {
 
     /// `backward` in `doc`, a piece at a time like `forward_steps`, asking
     /// `stop` with how far back it's got.
-    pub fn backward_steps(&self, doc: &Document, before: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+    pub fn backward_steps(
+        &self,
+        doc: &Document,
+        before: usize,
+        stop: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<Match>, Stopped> {
         self.backward_in(doc, before, PIECE, stop)
     }
 
-    fn backward_in(&self, doc: &Document, before: usize, piece: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+    fn backward_in(
+        &self,
+        doc: &Document,
+        before: usize,
+        piece: usize,
+        stop: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<Match>, Stopped> {
         let before = before.min(doc.len());
         if before == 0 {
             return Ok(None);
@@ -134,7 +169,12 @@ impl Search {
     /// `backward` for patterns that can match a line break: searches the
     /// whole text from ever earlier line starts, beginning with the line
     /// `before` is in, doubling the distance each time.
-    fn backward_spanning(&self, data: &[u8], before: usize, stop: &mut dyn FnMut(usize) -> bool) -> Result<Option<Match>, Stopped> {
+    fn backward_spanning(
+        &self,
+        data: &[u8],
+        before: usize,
+        stop: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<Match>, Stopped> {
         let mut from = line_start_at(data, before - 1);
         let mut step = 64 * 1024;
         loop {
@@ -236,8 +276,14 @@ fn matches_newline(h: &regex_syntax::hir::Hir) -> bool {
     match h.kind() {
         HirKind::Empty | HirKind::Look(_) => false,
         HirKind::Literal(l) => l.0.contains(&b'\n'),
-        HirKind::Class(Class::Unicode(c)) => c.ranges().iter().any(|r| r.start() <= '\n' && '\n' <= r.end()),
-        HirKind::Class(Class::Bytes(c)) => c.ranges().iter().any(|r| r.start() <= b'\n' && b'\n' <= r.end()),
+        HirKind::Class(Class::Unicode(c)) => c
+            .ranges()
+            .iter()
+            .any(|r| r.start() <= '\n' && '\n' <= r.end()),
+        HirKind::Class(Class::Bytes(c)) => c
+            .ranges()
+            .iter()
+            .any(|r| r.start() <= b'\n' && b'\n' <= r.end()),
         HirKind::Repetition(r) => matches_newline(&r.sub),
         HirKind::Capture(c) => matches_newline(&c.sub),
         HirKind::Concat(v) | HirKind::Alternation(v) => v.iter().any(matches_newline),
@@ -298,8 +344,16 @@ mod tests {
             let s = Search::new(p, regex).unwrap();
             for piece in [1, 3, 7, 1 << 20] {
                 for at in 0..=data.len() {
-                    assert_eq!(s.forward_in(&doc, at, piece, never), Ok(s.forward(data, at)), "{p} forward from {at}, pieces of {piece}");
-                    assert_eq!(s.backward_in(&doc, at, piece, never), Ok(last_before(&s, data, at)), "{p} back from {at}, pieces of {piece}");
+                    assert_eq!(
+                        s.forward_in(&doc, at, piece, never),
+                        Ok(s.forward(data, at)),
+                        "{p} forward from {at}, pieces of {piece}"
+                    );
+                    assert_eq!(
+                        s.backward_in(&doc, at, piece, never),
+                        Ok(last_before(&s, data, at)),
+                        "{p} back from {at}, pieces of {piece}"
+                    );
                 }
             }
         }
@@ -316,12 +370,23 @@ mod tests {
         let first = s.forward(&text, 0);
         let never = &mut |_: usize| false;
         assert_eq!(s.forward_in(&doc, 0, 1, never), Ok(first));
-        assert_eq!(s.forward_in(&doc, 3, 1, never), Ok(first), "from inside the first line");
+        assert_eq!(
+            s.forward_in(&doc, 3, 1, never),
+            Ok(first),
+            "from inside the first line"
+        );
         let end = memchr::memmem::rfind(&text, b"needle").map(|p| (p, p + 6));
         assert_eq!(s.backward_in(&doc, doc.len(), 1, never), Ok(end));
-        assert_eq!(s.backward_in(&doc, end.unwrap().0, 1, never), Ok(first), "back across the long line");
+        assert_eq!(
+            s.backward_in(&doc, end.unwrap().0, 1, never),
+            Ok(first),
+            "back across the long line"
+        );
         assert_eq!(doc_line_start(&doc, first.unwrap().0), 6);
-        assert_eq!(doc_line_end(&doc, 6), memchr::memchr(b'\n', &text[6..]).unwrap() + 7);
+        assert_eq!(
+            doc_line_end(&doc, 6),
+            memchr::memchr(b'\n', &text[6..]).unwrap() + 7
+        );
     }
 
     #[test]
@@ -329,10 +394,19 @@ mod tests {
         let doc = Document::from_bytes("t", b"one\ntwo\nthree\nfour\n".to_vec());
         let s = Search::new("four", false).unwrap();
         let mut asked = Vec::new();
-        assert_eq!(s.forward_in(&doc, 0, 1, &mut |at| { asked.push(at); at >= 8 }), Err(Stopped));
+        assert_eq!(
+            s.forward_in(&doc, 0, 1, &mut |at| {
+                asked.push(at);
+                at >= 8
+            }),
+            Err(Stopped)
+        );
         assert_eq!(asked, vec![4, 8], "asked at each line's start");
         let s = Search::new("one", false).unwrap();
-        assert_eq!(s.backward_in(&doc, doc.len(), 1, &mut |at| at <= 14), Err(Stopped));
+        assert_eq!(
+            s.backward_in(&doc, doc.len(), 1, &mut |at| at <= 14),
+            Err(Stopped)
+        );
     }
 
     #[test]
@@ -350,8 +424,16 @@ mod tests {
         let s = Search::new("alpha\\nbeta", true).unwrap();
         let m = s.forward(&doc.all(), 0);
         assert_eq!(m, Some((2, 12)));
-        assert_eq!(s.backward(&doc, doc.len()), m, "backward finds what forward finds");
-        assert_eq!(s.backward(&doc, 3), m, "a match starting before the cursor counts");
+        assert_eq!(
+            s.backward(&doc, doc.len()),
+            m,
+            "backward finds what forward finds"
+        );
+        assert_eq!(
+            s.backward(&doc, 3),
+            m,
+            "a match starting before the cursor counts"
+        );
         assert_eq!(s.backward(&doc, 2), None);
         // Across many lines, and with \s standing for the line break.
         let mut text = b"a\nb\n".to_vec();
@@ -367,10 +449,18 @@ mod tests {
         let cr = Search::new("a\\r", true).unwrap();
         assert_eq!(cr.backward(&doc, doc.len()), Some((10, 12)));
         assert_eq!(cr.backward(&doc, 10), Some((4, 6)));
-        assert_eq!(cr.backward(&doc, 10), cr.forward(&doc.all(), 0), "backward finds what forward finds");
+        assert_eq!(
+            cr.backward(&doc, 10),
+            cr.forward(&doc.all(), 0),
+            "backward finds what forward finds"
+        );
         let start = Search::new("\\Abeta", true).unwrap();
         assert_eq!(start.forward(&doc.all(), 0), None);
-        assert_eq!(start.backward(&doc, doc.len()), None, "beta isn't at the start of the text");
+        assert_eq!(
+            start.backward(&doc, doc.len()),
+            None,
+            "beta isn't at the start of the text"
+        );
         let start = Search::new("\\Aalpha", true).unwrap();
         assert_eq!(start.backward(&doc, doc.len()), Some((0, 5)));
         // A word boundary looks at the byte before the line too.
@@ -420,7 +510,11 @@ mod tests {
         let doc = Document::from_bytes("t", b"ab ab ab\n".to_vec());
         let s = Search::new("ab", false).unwrap();
         assert_eq!(s.backward(&doc, 6), Some((3, 5)));
-        assert_eq!(s.backward(&doc, 7), Some((6, 8)), "a match starting before the cursor counts");
+        assert_eq!(
+            s.backward(&doc, 7),
+            Some((6, 8)),
+            "a match starting before the cursor counts"
+        );
         assert_eq!(s.backward(&doc, 1), Some((0, 2)));
     }
 

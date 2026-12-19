@@ -116,10 +116,39 @@ impl Default for Settings {
 /// Options a save manages, and their short forms: lines setting any of
 /// them are replaced by the saved settings.
 const MANAGED: &[&str] = &[
-    "--wrap", "-w", "--no-wrap", "--numbers", "-n", "--no-numbers", "--tabs", "-t", "--encoding", "-e", "--regex",
-    "-r", "--no-regex", "--no-syntax", "--highlight", "--theme", "--no-ansi", "--ansi", "--no-mouse", "--mouse",
-    "--classic", "--no-classic", "--wide", "--no-wide", "--preview", "--no-preview", "--sort",
-    "--reverse-sort", "--no-reverse-sort", "--hidden", "--no-hidden", "--sound-view", "--octave-bands",
+    "--wrap",
+    "-w",
+    "--no-wrap",
+    "--numbers",
+    "-n",
+    "--no-numbers",
+    "--tabs",
+    "-t",
+    "--encoding",
+    "-e",
+    "--regex",
+    "-r",
+    "--no-regex",
+    "--no-syntax",
+    "--highlight",
+    "--theme",
+    "--no-ansi",
+    "--ansi",
+    "--no-mouse",
+    "--mouse",
+    "--classic",
+    "--no-classic",
+    "--wide",
+    "--no-wide",
+    "--preview",
+    "--no-preview",
+    "--sort",
+    "--reverse-sort",
+    "--no-reverse-sort",
+    "--hidden",
+    "--no-hidden",
+    "--sound-view",
+    "--octave-bands",
 ];
 
 const HEADER: &str = "\
@@ -148,7 +177,12 @@ impl Settings {
         flag(self.classic, d.classic, "--classic", "--no-classic");
         flag(self.wide, d.wide, "--wide", "--no-wide");
         flag(self.preview, d.preview, "--preview", "--no-preview");
-        flag(self.reverse_sort, d.reverse_sort, "--reverse-sort", "--no-reverse-sort");
+        flag(
+            self.reverse_sort,
+            d.reverse_sort,
+            "--reverse-sort",
+            "--no-reverse-sort",
+        );
         flag(self.hidden, d.hidden, "--hidden", "--no-hidden");
         if self.tabs != d.tabs {
             v.push(format!("--tabs={}", self.tabs));
@@ -224,7 +258,9 @@ impl Settings {
 fn option_name(line: &str) -> &str {
     let l = line.trim();
     if l.starts_with("--") {
-        l.split(|c: char| c == '=' || c.is_whitespace()).next().unwrap_or(l)
+        l.split(|c: char| c == '=' || c.is_whitespace())
+            .next()
+            .unwrap_or(l)
     } else if l.starts_with('-') && l.len() >= 2 && l.is_char_boundary(2) {
         &l[..2]
     } else {
@@ -234,7 +270,9 @@ fn option_name(line: &str) -> &str {
 
 /// How a value is written on the command line: `cp437`, `ext`.
 fn value_name(v: impl clap::ValueEnum) -> String {
-    v.to_possible_value().map(|p| p.get_name().to_string()).unwrap_or_default()
+    v.to_possible_value()
+        .map(|p| p.get_name().to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -244,7 +282,18 @@ mod tests {
     #[test]
     fn parsing_lines_into_arguments() {
         let text = "# a comment\n\n  --classic  \n--tabs=4\n--theme Solarized (dark)\n-t 2\n-w\n";
-        assert_eq!(parse(text), ["--classic", "--tabs=4", "--theme", "Solarized (dark)", "-t", "2", "-w"]);
+        assert_eq!(
+            parse(text),
+            [
+                "--classic",
+                "--tabs=4",
+                "--theme",
+                "Solarized (dark)",
+                "-t",
+                "2",
+                "-w"
+            ]
+        );
     }
 
     #[test]
@@ -278,15 +327,28 @@ mod tests {
 
     #[test]
     fn rendering_keeps_other_lines_and_replaces_managed_ones_in_place() {
-        let s = Settings { classic: true, tabs: 4, ..Settings::default() };
+        let s = Settings {
+            classic: true,
+            tabs: 4,
+            ..Settings::default()
+        };
         let new = s.render("");
-        assert!(new.starts_with("# lyst settings"), "a new file explains itself");
+        assert!(
+            new.starts_with("# lyst settings"),
+            "a new file explains itself"
+        );
         assert!(new.ends_with("--classic\n--tabs=4\n"));
 
         let old = "# mine\n--no-preprocess\n--wrap\n# tabs:\n-t2\n--hex\n";
-        assert_eq!(s.render(old), "# mine\n--no-preprocess\n--classic\n--tabs=4\n# tabs:\n--hex\n");
+        assert_eq!(
+            s.render(old),
+            "# mine\n--no-preprocess\n--classic\n--tabs=4\n# tabs:\n--hex\n"
+        );
         // Saving the defaults clears the managed lines and keeps the rest.
-        assert_eq!(Settings::default().render(old), "# mine\n--no-preprocess\n# tabs:\n--hex\n");
+        assert_eq!(
+            Settings::default().render(old),
+            "# mine\n--no-preprocess\n# tabs:\n--hex\n"
+        );
     }
 
     #[test]
@@ -303,9 +365,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lyst-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nested").join(FILE);
-        Settings { wrap: true, ..Settings::default() }.save(&path).unwrap();
+        Settings {
+            wrap: true,
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
         assert_eq!(read(&path).unwrap(), ["--wrap"]);
-        Settings { numbers: true, ..Settings::default() }.save(&path).unwrap();
+        Settings {
+            numbers: true,
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
         assert_eq!(read(&path).unwrap(), ["--numbers"]);
         assert!(!path.with_extension("tmp").exists());
         assert!(read(&dir.join("missing")).unwrap().is_empty());

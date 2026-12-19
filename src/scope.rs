@@ -11,7 +11,9 @@ use crate::picture::Pixel;
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{
+    AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release,
+};
 use std::time::{Duration, Instant};
 
 /// What's shown above a sound's details while it plays.
@@ -61,7 +63,10 @@ pub struct Tap {
     delay: AtomicU64,
 }
 
-#[cfg_attr(not(any(feature = "sound", target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "sound", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 impl Tap {
     pub fn new() -> Arc<Tap> {
         Arc::new(Tap {
@@ -99,8 +104,12 @@ impl Tap {
         let (written, start) = (self.written.load(Acquire), self.start.load(Acquire));
         let n = out.len() as u64;
         for (i, o) in (0..n).zip(out) {
-            let at = (end + i).checked_sub(n).filter(|&at| at >= start && at < written);
-            let s = at.map_or(0.0, |at| f32::from_bits(self.ring[at as usize % RING].load(Relaxed)));
+            let at = (end + i)
+                .checked_sub(n)
+                .filter(|&at| at >= start && at < written);
+            let s = at.map_or(0.0, |at| {
+                f32::from_bits(self.ring[at as usize % RING].load(Relaxed))
+            });
             *o = if s.is_finite() { s } else { 0.0 };
         }
     }
@@ -157,7 +166,11 @@ struct Bar {
 }
 
 impl Bar {
-    const EMPTY: Bar = Bar { level: f64::NEG_INFINITY, peak: f64::NEG_INFINITY, held: 0 };
+    const EMPTY: Bar = Bar {
+        level: f64::NEG_INFINITY,
+        peak: f64::NEG_INFINITY,
+        held: 0,
+    };
 
     /// Rises at once, and falls slowly: the bar by a decibel a look, its
     /// marker too once it has held.
@@ -202,8 +215,9 @@ pub struct Scope {
 
 impl Scope {
     pub fn new(tap: Arc<Tap>) -> Scope {
-        let hann: Vec<f32> =
-            (0..WINDOW).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WINDOW as f32).cos()).collect();
+        let hann: Vec<f32> = (0..WINDOW)
+            .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WINDOW as f32).cos())
+            .collect();
         let squares: f64 = hann.iter().map(|&w| f64::from(w * w)).sum();
         Scope {
             tap,
@@ -243,13 +257,20 @@ impl Scope {
             self.thirds = vec![Bar::EMPTY; bands(rate, 3).len()];
             self.overall = Bar::EMPTY;
             // Turned on in the middle of it, or there from its start.
-            self.heard = if fresh { written as f64 - delay } else { start as f64 - delay };
+            self.heard = if fresh {
+                written as f64 - delay
+            } else {
+                start as f64 - delay
+            };
             self.next = self.heard + hop;
         } else {
             self.heard += now.saturating_duration_since(self.clock).as_secs_f64() * f64::from(rate);
         }
         self.clock = now;
-        self.heard = self.heard.max(written as f64 - 2.0 * delay).min(written as f64);
+        self.heard = self
+            .heard
+            .max(written as f64 - 2.0 * delay)
+            .min(written as f64);
         if self.heard - self.next > 8.0 * hop {
             // Too far behind (a slow terminal): skip what was missed.
             self.next = self.heard - hop;
@@ -273,7 +294,8 @@ impl Scope {
         let peak = recent.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         let square = recent.iter().map(|&s| f64::from(s * s)).sum::<f64>() / recent.len() as f64;
         // As bands are measured: a sine at full scale is 0 dB.
-        self.overall.follow(decibels(2.0 * square), 2.0 * decibels(f64::from(peak)));
+        self.overall
+            .follow(decibels(2.0 * square), 2.0 * decibels(f64::from(peak)));
 
         for (s, w) in samples.iter_mut().zip(&self.hann) {
             *s *= w;
@@ -282,7 +304,10 @@ impl Scope {
         if self.fft.process(&mut samples, &mut bins).is_err() {
             return; // only for buffers of the wrong size
         }
-        let power: Vec<f64> = bins.iter().map(|c| f64::from(c.norm_sqr()) * self.unit).collect();
+        let power: Vec<f64> = bins
+            .iter()
+            .map(|c| f64::from(c.norm_sqr()) * self.unit)
+            .collect();
         let width = f64::from(self.rate) / WINDOW as f64;
         for (bars, per) in [(&mut self.octaves, 1), (&mut self.thirds, 3)] {
             for (bar, (center, _)) in bars.iter_mut().zip(bands(self.rate, per)) {
@@ -291,7 +316,8 @@ impl Scope {
                 bar.follow(level, level);
             }
         }
-        self.looks.push_back((0..POINTS).map(|i| self.point(&power, width, i)).collect());
+        self.looks
+            .push_back((0..POINTS).map(|i| self.point(&power, width, i)).collect());
         if self.looks.len() > KEPT {
             self.looks.pop_front();
         }
@@ -351,8 +377,17 @@ impl Scope {
         (0..rows)
             .map(|r| {
                 let [hi, lo] = [r, r + 1].map(|r| self.pitch(1.0 - r as f64 / rows as f64));
-                let label = OCTAVES.iter().rev().find(|(f, _)| self.rate > 0 && (lo..hi).contains(f)).map_or("", |(_, l)| l);
-                (format!("{label:>4} "), (0..width).map(|x| (pixel(x, 2 * r), pixel(x, 2 * r + 1))).collect())
+                let label = OCTAVES
+                    .iter()
+                    .rev()
+                    .find(|(f, _)| self.rate > 0 && (lo..hi).contains(f))
+                    .map_or("", |(_, l)| l);
+                (
+                    format!("{label:>4} "),
+                    (0..width)
+                        .map(|x| (pixel(x, 2 * r), pixel(x, 2 * r + 1)))
+                        .collect(),
+                )
             })
             .collect()
     }
@@ -378,7 +413,8 @@ impl Scope {
         }
 
         // Eighths of a character up the scale.
-        let height = |db: f64| ((1.0 - db / BOTTOM).clamp(0.0, 1.0) * (high * 8) as f64).round() as usize;
+        let height =
+            |db: f64| ((1.0 - db / BOTTOM).clamp(0.0, 1.0) * (high * 8) as f64).round() as usize;
         let bar = |out: &mut Vec<Vec<Inked>>, b: &Bar, x: usize, width: usize| {
             let (level, peak) = (height(b.level), height(b.peak));
             for up in 0..high {
@@ -399,8 +435,16 @@ impl Scope {
         };
 
         let n = self.thirds.len();
-        let per = if per.map_or(room >= 2 * n, |p| p == 3 && room >= n) { 3 } else { 1 };
-        let bars = if per == 3 { &self.thirds } else { &self.octaves };
+        let per = if per.map_or(room >= 2 * n, |p| p == 3 && room >= n) {
+            3
+        } else {
+            1
+        };
+        let bars = if per == 3 {
+            &self.thirds
+        } else {
+            &self.octaves
+        };
         let slot = room / bars.len().max(1);
         let left = SCALE + (room - slot * bars.len()) / 2;
         let mut free = 0;
@@ -427,7 +471,10 @@ fn bands(rate: u32, per: u8) -> Vec<(f64, &'static str)> {
     (first..=last)
         .map(|i| {
             let center = 1000.0 * 2f64.powf(f64::from(i) / f64::from(per));
-            let label = OCTAVES.iter().find(|(f, _)| (f / center - 1.0).abs() < 0.01).map_or("", |(_, l)| *l);
+            let label = OCTAVES
+                .iter()
+                .find(|(f, _)| (f / center - 1.0).abs() < 0.01)
+                .map_or("", |(_, l)| *l);
             (center, label)
         })
         .filter(|(center, _)| *center < f64::from(rate) / 2.0)
@@ -452,14 +499,22 @@ fn decibels(power: f64) -> f64 {
 /// The color of a loudness: from the background through purple, blue and
 /// green to bright yellow, as evenly as they look (viridis).
 fn heat(loudness: u8) -> Pixel {
-    const STOPS: [[u8; 3]; 5] = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
+    const STOPS: [[u8; 3]; 5] = [
+        [68, 1, 84],
+        [59, 82, 139],
+        [33, 145, 140],
+        [94, 201, 98],
+        [253, 231, 37],
+    ];
     if loudness == 0 {
         return None;
     }
     let at = f64::from(loudness) / 255.0 * 4.0;
     let i = (at as usize).min(3);
     let part = at - i as f64;
-    Some(std::array::from_fn(|c| (f64::from(STOPS[i][c]) * (1.0 - part) + f64::from(STOPS[i + 1][c]) * part).round() as u8))
+    Some(std::array::from_fn(|c| {
+        (f64::from(STOPS[i][c]) * (1.0 - part) + f64::from(STOPS[i + 1][c]) * part).round() as u8
+    }))
 }
 
 #[cfg(test)]
@@ -484,33 +539,49 @@ mod tests {
     }
 
     fn sine(hz: f64, level: f64, n: usize) -> impl Iterator<Item = f32> {
-        (0..n).map(move |i| (level * (std::f64::consts::TAU * hz * i as f64 / f64::from(RATE)).sin()) as f32)
+        (0..n).map(move |i| {
+            (level * (std::f64::consts::TAU * hz * i as f64 / f64::from(RATE)).sin()) as f32
+        })
     }
 
     fn loudest(bars: &[Bar]) -> usize {
-        (0..bars.len()).max_by(|&a, &b| bars[a].level.total_cmp(&bars[b].level)).unwrap()
+        (0..bars.len())
+            .max_by(|&a, &b| bars[a].level.total_cmp(&bars[b].level))
+            .unwrap()
     }
 
     #[test]
     fn bands_have_the_iso_centers() {
-        let centers = |per| bands(48_000, per).into_iter().map(|b| b.0).collect::<Vec<f64>>();
+        let centers = |per| {
+            bands(48_000, per)
+                .into_iter()
+                .map(|b| b.0)
+                .collect::<Vec<f64>>()
+        };
         let near = |got: &[f64], iso: &[f64]| {
             assert_eq!(got.len(), iso.len());
             for (g, i) in got.iter().zip(iso) {
                 assert!((g / i - 1.0).abs() < 0.02, "{g} is not {i}");
             }
         };
-        near(&centers(1), &[31.5, 63.0, 125.0, 250.0, 500.0, 1e3, 2e3, 4e3, 8e3, 16e3]);
+        near(
+            &centers(1),
+            &[31.5, 63.0, 125.0, 250.0, 500.0, 1e3, 2e3, 4e3, 8e3, 16e3],
+        );
         near(
             &centers(3),
             &[
-                20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0, 630.0,
-                800.0, 1e3, 1250.0, 1600.0, 2e3, 2500.0, 3150.0, 4e3, 5e3, 6300.0, 8e3, 1e4, 12500.0, 16e3, 2e4,
+                20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0,
+                400.0, 500.0, 630.0, 800.0, 1e3, 1250.0, 1600.0, 2e3, 2500.0, 3150.0, 4e3, 5e3,
+                6300.0, 8e3, 1e4, 12500.0, 16e3, 2e4,
             ],
         );
         // Only those the sound can hold.
         assert_eq!(bands(8000, 1).last().unwrap().1, "2k");
-        assert_eq!(bands(48_000, 3).iter().filter(|b| !b.1.is_empty()).count(), 10);
+        assert_eq!(
+            bands(48_000, 3).iter().filter(|b| !b.1.is_empty()).count(),
+            10
+        );
     }
 
     #[test]
@@ -518,10 +589,16 @@ mod tests {
         // Long enough for the splash of its sudden start to fall away.
         let s = scope(sine(1000.0, 0.5, 100_000));
         let (octave, third) = (loudest(&s.octaves), loudest(&s.thirds));
-        assert_eq!((bands(RATE, 1)[octave].1, bands(RATE, 3)[third].1), ("1k", "1k"));
+        assert_eq!(
+            (bands(RATE, 1)[octave].1, bands(RATE, 3)[third].1),
+            ("1k", "1k")
+        );
         // Half of full scale is 6 dB down, in its bands and overall.
         for b in [s.octaves[octave], s.thirds[third], s.overall] {
-            assert!((b.level + 6.02).abs() < 0.2 && (b.peak + 6.02).abs() < 0.2, "{b:?}");
+            assert!(
+                (b.level + 6.02).abs() < 0.2 && (b.peak + 6.02).abs() < 0.2,
+                "{b:?}"
+            );
         }
         assert!(s.octaves[octave - 1].level < -50.0 && s.octaves[octave + 1].level < -50.0);
     }
@@ -533,15 +610,29 @@ mod tests {
         assert!(p.len() == 20 && p.iter().all(|(l, r)| l.len() == LABELS && r.len() == 60));
         let row = p.iter().position(|(l, _)| l == "  1k ").unwrap();
         let bright = |px: Pixel| px.map_or(0, |c| c[0] as u32 + c[1] as u32);
-        let best = (0..20).max_by_key(|&r| bright(p[r].1[59].0).max(bright(p[r].1[59].1))).unwrap();
+        let best = (0..20)
+            .max_by_key(|&r| bright(p[r].1[59].0).max(bright(p[r].1[59].1)))
+            .unwrap();
         assert_eq!(best, row);
         // 13 looks so far, 5 to a column: the rest is blank.
-        assert!(p.iter().all(|(_, r)| r[..57].iter().all(|&c| c == (None, None))));
+        assert!(
+            p.iter()
+                .all(|(_, r)| r[..57].iter().all(|&c| c == (None, None)))
+        );
         // Far above the tone there's nothing.
         assert_eq!(p[0].1[59], (None, None));
         // Octaves are labelled from the bottom up.
-        let labels: Vec<&str> = p.iter().map(|(l, _)| l.trim()).filter(|l| !l.is_empty()).collect();
-        assert_eq!(labels, ["16k", "8k", "4k", "2k", "1k", "500", "250", "125", "63", "31"]);
+        let labels: Vec<&str> = p
+            .iter()
+            .map(|(l, _)| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "16k", "8k", "4k", "2k", "1k", "500", "250", "125", "63", "31"
+            ]
+        );
     }
 
     #[test]
@@ -572,14 +663,24 @@ mod tests {
             let mut w: Vec<f32> = w.iter().zip(&s.hann).map(|(a, b)| a * b).collect();
             let mut bins = vec![Complex::default(); WINDOW / 2 + 1];
             s.fft.process(&mut w, &mut bins).unwrap();
-            let power: Vec<f64> = bins.iter().map(|c| f64::from(c.norm_sqr()) * s.unit).collect();
+            let power: Vec<f64> = bins
+                .iter()
+                .map(|c| f64::from(c.norm_sqr()) * s.unit)
+                .collect();
             for (sum, (c, _)) in sums.iter_mut().zip(bands(RATE, 1)) {
-                *sum += between(&power, f64::from(RATE) / WINDOW as f64, c / 2f64.sqrt(), c * 2f64.sqrt());
+                *sum += between(
+                    &power,
+                    f64::from(RATE) / WINDOW as f64,
+                    c / 2f64.sqrt(),
+                    c * 2f64.sqrt(),
+                );
             }
         }
         // From 63 Hz; the top octave runs past what the filter covers.
         let db: Vec<f64> = sums[1..9].iter().map(|&p| decibels(p)).collect();
-        let (lo, hi) = db.iter().fold((f64::MAX, f64::MIN), |(a, b), &d| (a.min(d), b.max(d)));
+        let (lo, hi) = db
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &d| (a.min(d), b.max(d)));
         assert!(hi - lo < 3.0, "{db:?}");
     }
 
@@ -587,8 +688,17 @@ mod tests {
     fn silence_shows_nothing() {
         let s = scope(std::iter::repeat_n(0.0, 20_000));
         assert!(s.taken > 5);
-        assert!(s.spectrogram(65, 10).iter().all(|(_, r)| r.iter().all(|&c| c == (None, None))));
-        assert!(s.analyzer(80, 10, None).iter().flatten().all(|(_, ink)| ink.is_none()));
+        assert!(
+            s.spectrogram(65, 10)
+                .iter()
+                .all(|(_, r)| r.iter().all(|&c| c == (None, None)))
+        );
+        assert!(
+            s.analyzer(80, 10, None)
+                .iter()
+                .flatten()
+                .all(|(_, ink)| ink.is_none())
+        );
     }
 
     #[test]
@@ -604,7 +714,10 @@ mod tests {
         };
         silence(&mut s, 20);
         let b = s.octaves[at];
-        assert!((-21.0..-10.0).contains(&b.level) && b.peak.abs() < 0.2, "{b:?}");
+        assert!(
+            (-21.0..-10.0).contains(&b.level) && b.peak.abs() < 0.2,
+            "{b:?}"
+        );
         silence(&mut s, 30);
         let b = s.octaves[at];
         assert!(b.level < -35.0 && (-25.0..-5.0).contains(&b.peak), "{b:?}");
@@ -614,25 +727,51 @@ mod tests {
     fn the_analyzer_fits_its_bands_to_the_width() {
         let s = scope(sine(1000.0, 1.0, 20_000));
         let lines = |cols, per| -> Vec<String> {
-            s.analyzer(cols, 11, per).iter().map(|r| r.iter().map(|c| c.0).collect()).collect()
+            s.analyzer(cols, 11, per)
+                .iter()
+                .map(|r| r.iter().map(|c| c.0).collect())
+                .collect()
         };
         // Wide enough for the thirds, at two columns each.
         let wide = lines(80, None);
         assert!(wide.iter().all(|l| l.chars().count() == 80));
         let words = |l: &str| l.split_whitespace().map(String::from).collect::<Vec<_>>();
-        let octaves = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k", "all"];
+        let octaves = [
+            "31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k", "all",
+        ];
         assert_eq!(words(&wide[10]), octaves);
         // Full scale fills the 1 kHz bar to the top, right over its label.
         let x = wide[10].find("1k").unwrap();
-        assert!((0..10).all(|y| wide[y].chars().nth(x) == Some('█')), "{wide:#?}");
-        assert!(wide[0].starts_with("  0") && wide[3].starts_with("-20") && wide[9].starts_with("-60"));
-        assert_eq!(wide[0].chars().filter(|&c| c == '█').count(), 1 + 3, "{}", wide[0]);
+        assert!(
+            (0..10).all(|y| wide[y].chars().nth(x) == Some('█')),
+            "{wide:#?}"
+        );
+        assert!(
+            wide[0].starts_with("  0") && wide[3].starts_with("-20") && wide[9].starts_with("-60")
+        );
+        assert_eq!(
+            wide[0].chars().filter(|&c| c == '█').count(),
+            1 + 3,
+            "{}",
+            wide[0]
+        );
 
         // Octaves in a narrower window, or when asked for.
         let narrow = lines(60, None);
-        assert_eq!(narrow[0].chars().filter(|&c| c == '█').count(), 4 + 3, "{}", narrow[0]);
-        assert_eq!(lines(80, Some(1))[0].chars().filter(|&c| c == '█').count(), 6 + 3);
-        assert_eq!(lines(60, Some(3))[0].chars().filter(|&c| c == '█').count(), 1 + 3);
+        assert_eq!(
+            narrow[0].chars().filter(|&c| c == '█').count(),
+            4 + 3,
+            "{}",
+            narrow[0]
+        );
+        assert_eq!(
+            lines(80, Some(1))[0].chars().filter(|&c| c == '█').count(),
+            6 + 3
+        );
+        assert_eq!(
+            lines(60, Some(3))[0].chars().filter(|&c| c == '█').count(),
+            1 + 3
+        );
         // Far too small: blank, but no panic.
         for (c, r) in [(0, 0), (5, 1), (15, 2), (19, 3), (20, 2)] {
             assert_eq!(s.analyzer(c, r, None).len(), r);
@@ -652,7 +791,11 @@ mod tests {
         // What was heard before doesn't show after.
         (0..5000).for_each(|_| s.tap.push(0.0));
         assert!(s.advance(later + Duration::from_secs(1)));
-        assert!(s.spectrogram(65, 10).iter().all(|(_, r)| r.iter().all(|&c| c == (None, None))));
+        assert!(
+            s.spectrogram(65, 10)
+                .iter()
+                .all(|(_, r)| r.iter().all(|&c| c == (None, None)))
+        );
     }
 
     #[test]
@@ -674,6 +817,9 @@ mod tests {
         }
         // 30 a second, one at a time.
         assert!(looks[20..].iter().all(|&n| n <= 1), "{looks:?}");
-        assert!((27..=31).contains(&looks[100..].iter().sum::<usize>()), "{looks:?}");
+        assert!(
+            (27..=31).contains(&looks[100..].iter().sum::<usize>()),
+            "{looks:?}"
+        );
     }
 }

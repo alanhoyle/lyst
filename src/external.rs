@@ -47,7 +47,11 @@ fn reap(mut child: std::process::Child) {
 
 /// Spawns `c` detached from the screen: no input, output discarded.
 fn launch(mut c: Command) -> io::Result<()> {
-    let child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     reap(child);
     Ok(())
 }
@@ -66,7 +70,10 @@ pub fn open_in_browser(path: &Path) -> io::Result<()> {
 /// may list several separated like `PATH`.
 fn browser_env(var: Option<String>) -> Option<String> {
     let sep = if cfg!(windows) { ';' } else { ':' };
-    var?.split(sep).map(str::trim).find(|c| !c.is_empty()).map(String::from)
+    var?.split(sep)
+        .map(str::trim)
+        .find(|c| !c.is_empty())
+        .map(String::from)
 }
 
 /// Runs a user-supplied command line through the shell with `arg` in place
@@ -76,14 +83,22 @@ fn shell_with_arg(cmd: &str, arg: &str) -> Command {
     let c = {
         use std::os::windows::process::CommandExt;
         let quoted = format!("\"{arg}\"");
-        let line = if cmd.contains("%s") { cmd.replace("%s", &quoted) } else { format!("{cmd} {quoted}") };
+        let line = if cmd.contains("%s") {
+            cmd.replace("%s", &quoted)
+        } else {
+            format!("{cmd} {quoted}")
+        };
         let mut c = Command::new("cmd");
         c.arg("/C").raw_arg(line);
         c
     };
     #[cfg(not(windows))]
     let c = {
-        let line = if cmd.contains("%s") { cmd.replace("%s", "\"$1\"") } else { format!("{cmd} \"$1\"") };
+        let line = if cmd.contains("%s") {
+            cmd.replace("%s", "\"$1\"")
+        } else {
+            format!("{cmd} \"$1\"")
+        };
         let mut c = Command::new("sh");
         c.arg("-c").arg(line).arg("sh").arg(arg);
         c
@@ -95,10 +110,16 @@ fn shell_with_arg(cmd: &str, arg: &str) -> Command {
 /// unreserved characters and `/`.
 fn file_url(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
-    let mut url = String::from(if s.starts_with('/') { "file://" } else { "file:///" });
+    let mut url = String::from(if s.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => url.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                url.push(b as char)
+            }
             // Keep a Windows drive letter's colon readable: file:///C:/...
             b':' if url.len() == 9 => url.push(':'),
             _ => url.push_str(&format!("%{b:02X}")),
@@ -112,9 +133,16 @@ fn file_url(path: &Path) -> String {
 #[cfg(target_os = "macos")]
 fn default_browser_command(path: &Path, _url: &str) -> io::Result<Command> {
     let script = r#"ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.com")).path.js"#;
-    let out = Command::new("osascript").args(["-l", "JavaScript", "-e", script]).stderr(Stdio::null()).output()?;
+    let out = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", script])
+        .stderr(Stdio::null())
+        .output()?;
     let app = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let app = if out.status.success() && !app.is_empty() { app } else { "Safari".into() };
+    let app = if out.status.success() && !app.is_empty() {
+        app
+    } else {
+        "Safari".into()
+    };
     let mut c = Command::new("open");
     c.arg("-a").arg(app).arg(path);
     Ok(c)
@@ -137,7 +165,13 @@ fn default_browser_command(_path: &Path, url: &str) -> io::Result<Command> {
         c.args(&argv[1..]);
         return Ok(c);
     }
-    for b in ["sensible-browser", "x-www-browser", "firefox", "chromium", "google-chrome"] {
+    for b in [
+        "sensible-browser",
+        "x-www-browser",
+        "firefox",
+        "chromium",
+        "google-chrome",
+    ] {
         if which(b) {
             let mut c = Command::new(b);
             c.arg(url);
@@ -151,16 +185,20 @@ fn default_browser_command(_path: &Path, url: &str) -> io::Result<Command> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn which(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
 }
 
 /// The `Exec=` line of a desktop entry, searched for in the XDG data dirs.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn desktop_exec(id: &str) -> Option<String> {
-    let home = std::env::var("XDG_DATA_HOME")
-        .ok()
-        .or_else(|| std::env::var("HOME").ok().map(|h| format!("{h}/.local/share")));
-    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let home = std::env::var("XDG_DATA_HOME").ok().or_else(|| {
+        std::env::var("HOME")
+            .ok()
+            .map(|h| format!("{h}/.local/share"))
+    });
+    let dirs =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
     home.into_iter()
         .chain(dirs.split(':').map(String::from))
         .map(|d| Path::new(&d).join("applications").join(id))
@@ -242,7 +280,11 @@ fn default_browser_command(path: &Path, url: &str) -> io::Result<Command> {
         return Ok(command(path));
     }
     let quoted = format!("\"{url}\"");
-    let args = if rest.contains("%1") { rest.replace("\"%1\"", &quoted).replace("%1", &quoted) } else { format!("{rest} {quoted}") };
+    let args = if rest.contains("%1") {
+        rest.replace("\"%1\"", &quoted).replace("%1", &quoted)
+    } else {
+        format!("{rest} {quoted}")
+    };
     let mut c = Command::new(exe);
     c.raw_arg(args);
     Ok(c)
@@ -259,10 +301,18 @@ fn base64(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
         for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            out.push(if i <= chunk.len() { A[(n >> shift & 63) as usize] as char } else { '=' });
+            out.push(if i <= chunk.len() {
+                A[(n >> shift & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     out
@@ -275,16 +325,29 @@ pub fn shell_program() -> String {
 }
 
 fn shell_from(var: impl Fn(&str) -> Option<String>) -> String {
-    let (key, fallback) = if cfg!(windows) { ("COMSPEC", "cmd") } else { ("SHELL", "/bin/sh") };
-    var(key).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| fallback.into())
+    let (key, fallback) = if cfg!(windows) {
+        ("COMSPEC", "cmd")
+    } else {
+        ("SHELL", "/bin/sh")
+    };
+    var(key)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.into())
 }
 
 /// Runs an interactive shell in `dir` until the user exits it. `LYST_SHELL`
 /// is set in it, so a prompt can show that lyst is waiting underneath.
 pub fn subshell(dir: &Path) -> io::Result<ExitStatus> {
     let shell = shell_program();
-    println!("lyst: {shell} in {} · type exit to return to lyst", dir.display());
-    Command::new(&shell).current_dir(dir).env("LYST_SHELL", "1").status()
+    println!(
+        "lyst: {shell} in {} · type exit to return to lyst",
+        dir.display()
+    );
+    Command::new(&shell)
+        .current_dir(dir)
+        .env("LYST_SHELL", "1")
+        .status()
 }
 
 /// The user's editor: `$VISUAL`, then `$EDITOR`, then `vi` (Notepad on
@@ -300,7 +363,13 @@ fn editor_from(var: impl Fn(&str) -> Option<String>) -> String {
         .filter_map(var)
         .map(|e| e.trim().to_string())
         .find(|e| !e.is_empty())
-        .unwrap_or_else(|| if cfg!(windows) { "notepad".into() } else { "vi".into() })
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "notepad".into()
+            } else {
+                "vi".into()
+            }
+        })
 }
 
 /// Command that runs `editor` on `path`. The editor setting goes through the
@@ -311,13 +380,17 @@ fn edit_command(editor: &str, path: &Path) -> Command {
     let c = {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").raw_arg(format!("{editor} \"{}\"", path.display()));
+        c.arg("/C")
+            .raw_arg(format!("{editor} \"{}\"", path.display()));
         c
     };
     #[cfg(not(windows))]
     let c = {
         let mut c = Command::new("sh");
-        c.arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(path);
+        c.arg("-c")
+            .arg(format!("{editor} \"$1\""))
+            .arg("sh")
+            .arg(path);
         c
     };
     c
@@ -332,7 +405,9 @@ pub fn edit(path: &Path) -> io::Result<ExitStatus> {
 pub fn editor_error(result: &io::Result<ExitStatus>) -> Option<String> {
     let editor = editor();
     match result {
-        Err(e) => Some(format!("Can't run editor \"{editor}\": {e} (set $VISUAL or $EDITOR)")),
+        Err(e) => Some(format!(
+            "Can't run editor \"{editor}\": {e} (set $VISUAL or $EDITOR)"
+        )),
         Ok(s) if !s.success() => Some(format!("Editor \"{editor}\" exited with {s}")),
         Ok(_) => None,
     }
@@ -342,12 +417,18 @@ pub fn editor_error(result: &io::Result<ExitStatus>) -> Option<String> {
 /// ahead, or the error to show. When the file doesn't look like text, the
 /// error is a warning (`true`) that asks for `key` again; a second press,
 /// with `warned` naming this path, goes ahead.
-pub fn edit_check(path: &Path, label: &str, warned: Option<&Path>, key: char) -> Result<(), (String, bool)> {
+pub fn edit_check(
+    path: &Path,
+    label: &str,
+    warned: Option<&Path>,
+    key: char,
+) -> Result<(), (String, bool)> {
     match looks_binary(path) {
         Err(e) => Err((format!("Can't edit {label}: {e}"), false)),
-        Ok(true) if warned != Some(path) => {
-            Err((format!("{label} doesn't look like a text file; press {key} again to edit it anyway"), true))
-        }
+        Ok(true) if warned != Some(path) => Err((
+            format!("{label} doesn't look like a text file; press {key} again to edit it anyway"),
+            true,
+        )),
         Ok(_) => Ok(()),
     }
 }
@@ -356,7 +437,14 @@ pub fn edit_check(path: &Path, label: &str, warned: Option<&Path>, key: char) ->
 /// web browser if `web`. Returns the message to show and whether it's an
 /// error.
 pub fn open_message(path: &Path, label: &str, web: bool) -> (String, bool) {
-    match (web, if web { open_in_browser(path) } else { open(path) }) {
+    match (
+        web,
+        if web {
+            open_in_browser(path)
+        } else {
+            open(path)
+        },
+    ) {
         (false, Ok(())) => (format!("Opening {label} in its default application"), false),
         (false, Err(e)) => (format!("Can't open {label}: {e}"), true),
         (true, Ok(())) => (format!("Opening {label} in the web browser"), false),
@@ -369,10 +457,15 @@ pub fn open_message(path: &Path, label: &str, web: bool) -> (String, bool) {
 /// writer that may never come.
 pub fn file_head(path: &Path, n: usize) -> io::Result<Vec<u8>> {
     if !std::fs::metadata(path)?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file (a pipe, socket or device)"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file (a pipe, socket or device)",
+        ));
     }
     let mut buf = Vec::with_capacity(n);
-    std::fs::File::open(path)?.take(n as u64).read_to_end(&mut buf)?;
+    std::fs::File::open(path)?
+        .take(n as u64)
+        .read_to_end(&mut buf)?;
     Ok(buf)
 }
 
@@ -401,8 +494,15 @@ mod tests {
         let fallback = if cfg!(windows) { "cmd" } else { "/bin/sh" };
         assert_eq!(shell_from(none), fallback);
         let key = if cfg!(windows) { "COMSPEC" } else { "SHELL" };
-        assert_eq!(shell_from(|k: &str| (k == key).then(|| " /bin/zsh ".into())), "/bin/zsh");
-        assert_eq!(shell_from(|k: &str| (k == key).then(|| "  ".into())), fallback, "blank counts as unset");
+        assert_eq!(
+            shell_from(|k: &str| (k == key).then(|| " /bin/zsh ".into())),
+            "/bin/zsh"
+        );
+        assert_eq!(
+            shell_from(|k: &str| (k == key).then(|| "  ".into())),
+            fallback,
+            "blank counts as unset"
+        );
     }
 
     #[test]
@@ -417,9 +517,18 @@ mod tests {
 
     #[test]
     fn file_urls() {
-        assert_eq!(file_url(Path::new("/tmp/a b/x#1.html")), "file:///tmp/a%20b/x%231.html");
-        assert_eq!(file_url(Path::new("/tmp/caf\u{e9}.md")), "file:///tmp/caf%C3%A9.md");
-        assert_eq!(file_url(Path::new(r"C:\Users\me\a.html")), "file:///C:/Users/me/a.html");
+        assert_eq!(
+            file_url(Path::new("/tmp/a b/x#1.html")),
+            "file:///tmp/a%20b/x%231.html"
+        );
+        assert_eq!(
+            file_url(Path::new("/tmp/caf\u{e9}.md")),
+            "file:///tmp/caf%C3%A9.md"
+        );
+        assert_eq!(
+            file_url(Path::new(r"C:\Users\me\a.html")),
+            "file:///C:/Users/me/a.html"
+        );
     }
 
     #[test]
@@ -427,7 +536,10 @@ mod tests {
         assert_eq!(browser_env(None), None);
         assert_eq!(browser_env(Some(" ".into())), None);
         let sep = if cfg!(windows) { ";" } else { ":" };
-        assert_eq!(browser_env(Some(format!("{sep}firefox --new-tab{sep}chromium"))).as_deref(), Some("firefox --new-tab"));
+        assert_eq!(
+            browser_env(Some(format!("{sep}firefox --new-tab{sep}chromium"))).as_deref(),
+            Some("firefox --new-tab")
+        );
     }
 
     #[cfg(not(windows))]
@@ -446,8 +558,14 @@ mod tests {
         let u = "file:///x";
         let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(exec_argv("firefox %u", u), v(&["firefox", u]));
-        assert_eq!(exec_argv("/usr/bin/google-chrome-stable %U", u), v(&["/usr/bin/google-chrome-stable", u]));
-        assert_eq!(exec_argv("env BAMF=1 \"/opt/my browser/run\" --flag %F %i", u), v(&["env", "BAMF=1", "/opt/my browser/run", "--flag", u]));
+        assert_eq!(
+            exec_argv("/usr/bin/google-chrome-stable %U", u),
+            v(&["/usr/bin/google-chrome-stable", u])
+        );
+        assert_eq!(
+            exec_argv("env BAMF=1 \"/opt/my browser/run\" --flag %F %i", u),
+            v(&["env", "BAMF=1", "/opt/my browser/run", "--flag", u])
+        );
         assert_eq!(exec_argv("epiphany", u), v(&["epiphany", u]));
         assert_eq!(exec_argv("", u), None);
     }
@@ -455,10 +573,21 @@ mod tests {
     #[test]
     fn editor_preference_order() {
         let env = |pairs: &'static [(&str, &str)]| {
-            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
         };
-        assert_eq!(editor_from(env(&[("VISUAL", "nano"), ("EDITOR", "vim")])), "nano");
-        assert_eq!(editor_from(env(&[("VISUAL", " "), ("EDITOR", "code --wait")])), "code --wait");
+        assert_eq!(
+            editor_from(env(&[("VISUAL", "nano"), ("EDITOR", "vim")])),
+            "nano"
+        );
+        assert_eq!(
+            editor_from(env(&[("VISUAL", " "), ("EDITOR", "code --wait")])),
+            "code --wait"
+        );
         let fallback = if cfg!(windows) { "notepad" } else { "vi" };
         assert_eq!(editor_from(env(&[])), fallback);
     }
@@ -471,7 +600,9 @@ mod tests {
         let file = dir.join("it's a $file; with spaces.txt");
         std::fs::write(&file, "").unwrap();
         // The "editor" appends to the file it's given, with an argument of its own.
-        let status = edit_command("sh -c 'echo edited >> \"$0\"'", &file).status().unwrap();
+        let status = edit_command("sh -c 'echo edited >> \"$0\"'", &file)
+            .status()
+            .unwrap();
         assert!(status.success());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited\n");
         let _ = std::fs::remove_dir_all(&dir);
@@ -493,8 +624,14 @@ mod tests {
     fn launcher_gets_the_path() {
         let c = command(Path::new("/tmp/some file.txt"));
         let program = c.get_program().to_string_lossy().into_owned();
-        let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(["open", "xdg-open", "cmd"].contains(&program.as_str()), "program: {program}");
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            ["open", "xdg-open", "cmd"].contains(&program.as_str()),
+            "program: {program}"
+        );
         assert_eq!(args.last().map(String::as_str), Some("/tmp/some file.txt"));
     }
 

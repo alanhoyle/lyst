@@ -33,7 +33,10 @@ pub trait Player {
 
 /// How far a sound has got.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(not(any(feature = "sound", target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "sound", target_os = "macos", windows)),
+    allow(dead_code)
+)]
 pub struct Status {
     pub pos: Duration,
     pub ended: bool,
@@ -64,12 +67,18 @@ pub fn allow() {
 impl Speaker {
     /// This computer's.
     pub fn system() -> Speaker {
-        Speaker { check: Box::new(check), open: Box::new(open) }
+        Speaker {
+            check: Box::new(check),
+            open: Box::new(open),
+        }
     }
 
     #[cfg(test)]
     pub fn fake(check: Check, open: impl Fn(Origin) -> Box<dyn Player> + 'static) -> Speaker {
-        Speaker { check: Box::new(move || check), open: Box::new(move |o| Ok(open(o))) }
+        Speaker {
+            check: Box::new(move || check),
+            open: Box::new(move |o| Ok(open(o))),
+        }
     }
 
     pub fn check(&self) -> Check {
@@ -107,7 +116,9 @@ fn over_ssh(var: impl Fn(&str) -> Option<OsString>, tmux: impl FnOnce() -> Optio
             _ => {}
         }
     }
-    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|n| var(n).is_some_and(|v| !v.is_empty()))
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|n| var(n).is_some_and(|v| !v.is_empty()))
 }
 
 fn tmux_connection() -> Option<String> {
@@ -116,7 +127,9 @@ fn tmux_connection() -> Option<String> {
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// A time as a player shows it: `1:23`, or `1:02:03`.
@@ -147,8 +160,8 @@ mod output {
     use crate::archive::Origin;
     use crate::scope::Tap;
     use crate::waveform::Reader;
-    use rodio::cpal::BufferSize;
     use rodio::Source;
+    use rodio::cpal::BufferSize;
     use rodio::cpal::traits::HostTrait;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -186,7 +199,10 @@ mod output {
     }
 
     pub fn device() -> Check {
-        rodio::cpal::default_host().default_output_device().map(drop).ok_or(NO_DEVICE)
+        rodio::cpal::default_host()
+            .default_output_device()
+            .map(drop)
+            .ok_or(NO_DEVICE)
     }
 
     pub fn open(origin: Origin) -> Opened {
@@ -202,7 +218,13 @@ mod output {
                 }
             })
             .map_err(|_| "Can't start a thread to play it")?;
-        Ok(Box::new(Output { commands, state, sent: 0, seek: (0, Duration::ZERO), tap }))
+        Ok(Box::new(Output {
+            commands,
+            state,
+            sent: 0,
+            seek: (0, Duration::ZERO),
+            tap,
+        }))
     }
 
     impl Output {
@@ -311,7 +333,10 @@ mod output {
             .with_error_callback(move |e| {
                 use rodio::cpal::ErrorKind;
                 // A glitch or a change of device that it copes with.
-                if matches!(e.kind(), ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied) {
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+                ) {
                     return;
                 }
                 lock(&failed).status.error.get_or_insert(e.to_string());
@@ -322,7 +347,9 @@ mod output {
         // Samples are asked for a buffer ahead of being heard.
         let config = device.config();
         tap.set_delay(match config.buffer_size() {
-            BufferSize::Fixed(frames) => Duration::from_secs_f64(f64::from(*frames) / f64::from(config.sample_rate().get())),
+            BufferSize::Fixed(frames) => {
+                Duration::from_secs_f64(f64::from(*frames) / f64::from(config.sample_rate().get()))
+            }
             BufferSize::Default => Duration::from_millis(50),
         });
         let player = rodio::Player::connect_new(device.mixer());
@@ -332,7 +359,13 @@ mod output {
             .with_byte_len(origin.len())
             .build()
             .map_err(|e| e.to_string())?;
-        player.append(Tapped { sound: decoder, tap: tap.clone(), sum: 0.0, seen: 0, channels: 0 });
+        player.append(Tapped {
+            sound: decoder,
+            tap: tap.clone(),
+            sum: 0.0,
+            seen: 0,
+            channels: 0,
+        });
         loop {
             let acted = match commands.recv_timeout(NOTE) {
                 Ok(c) => {
@@ -365,7 +398,8 @@ mod output {
         #[test]
         #[ignore = "needs a sound device"]
         fn real_sounds_play_pause_seek_and_end() {
-            let dir = std::env::var("LYST_SOUNDS").expect("LYST_SOUNDS: a folder of 20-second sounds");
+            let dir =
+                std::env::var("LYST_SOUNDS").expect("LYST_SOUNDS: a folder of 20-second sounds");
             let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
             for f in std::fs::read_dir(dir).unwrap() {
                 let path = f.unwrap().path();
@@ -373,7 +407,10 @@ mod output {
                 p.play();
                 wait(700);
                 let a = p.status();
-                assert!(a.error.is_none() && a.pos > Duration::from_millis(200), "{path:?}: {a:?}");
+                assert!(
+                    a.error.is_none() && a.pos > Duration::from_millis(200),
+                    "{path:?}: {a:?}"
+                );
                 p.pause();
                 wait(100);
                 let b = p.status().pos;
@@ -384,7 +421,10 @@ mod output {
                     assert_eq!(p.status().pos.as_secs(), to);
                     wait(200);
                     let s = p.status();
-                    assert!(s.error.is_none() && s.pos.as_secs() == to, "{path:?} to {to}: {s:?}");
+                    assert!(
+                        s.error.is_none() && s.pos.as_secs() == to,
+                        "{path:?} to {to}: {s:?}"
+                    );
                 }
                 p.play();
                 p.seek(Duration::from_millis(19_700));
@@ -404,15 +444,24 @@ mod tests {
     #[test]
     fn ssh_sessions_are_recognized() {
         let ssh = |vars: &[&str], tmux: Option<&str>| {
-            over_ssh(|n| vars.contains(&n).then(|| "x".into()), || tmux.map(String::from))
+            over_ssh(
+                |n| vars.contains(&n).then(|| "x".into()),
+                || tmux.map(String::from),
+            )
         };
         assert!(!ssh(&[], None));
         for v in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
             assert!(ssh(&[v], None), "{v}");
         }
         // Started over SSH and attached here since, and the other way about.
-        assert!(!ssh(&["TMUX", "SSH_CONNECTION", "SSH_TTY"], Some("-SSH_CONNECTION\n")));
-        assert!(ssh(&["TMUX"], Some("SSH_CONNECTION=10.0.0.1 5 10.0.0.2 22\n")));
+        assert!(!ssh(
+            &["TMUX", "SSH_CONNECTION", "SSH_TTY"],
+            Some("-SSH_CONNECTION\n")
+        ));
+        assert!(ssh(
+            &["TMUX"],
+            Some("SSH_CONNECTION=10.0.0.1 5 10.0.0.2 22\n")
+        ));
         // tmux doesn't know, or isn't what lyst runs in.
         assert!(ssh(&["TMUX", "SSH_TTY"], None));
         assert!(!ssh(&["TMUX"], None));
@@ -427,6 +476,9 @@ mod tests {
     #[test]
     fn times_read_like_a_player_s() {
         let clock = |s| clock(Duration::from_secs(s));
-        assert_eq!((clock(0), clock(83), clock(3723)), ("0:00".into(), "1:23".into(), "1:02:03".into()));
+        assert_eq!(
+            (clock(0), clock(83), clock(3723)),
+            ("0:00".into(), "1:23".into(), "1:02:03".into())
+        );
     }
 }

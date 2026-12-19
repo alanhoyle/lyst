@@ -47,8 +47,23 @@ pub struct Format {
     not: &'static [u8],
 }
 
-const fn fmt(label: &'static str, delim: u8, quotes: bool, meta: &'static [&'static [u8]], header: Header) -> Format {
-    Format { label, delim, quotes, meta, header, wide_last: false, names: &[], not: b"" }
+const fn fmt(
+    label: &'static str,
+    delim: u8,
+    quotes: bool,
+    meta: &'static [&'static [u8]],
+    header: Header,
+) -> Format {
+    Format {
+        label,
+        delim,
+        quotes,
+        meta,
+        header,
+        wide_last: false,
+        names: &[],
+        not: b"",
+    }
 }
 
 /// A tab-separated format with no header line, whose columns are `names`.
@@ -58,7 +73,10 @@ const fn named(
     header: Header,
     names: &'static [&'static str],
 ) -> Format {
-    Format { names, ..fmt(label, b'\t', false, meta, header) }
+    Format {
+        names,
+        ..fmt(label, b'\t', false, meta, header)
+    }
 }
 
 const CSV: Format = fmt("CSV", b',', true, &[], Header::First);
@@ -84,58 +102,131 @@ const BED: Format = named(
         "blockStarts",
     ],
 );
-const BEDGRAPH: Format = named("bedGraph", UCSC_META, Header::Hash, &["chrom", "chromStart", "chromEnd", "dataValue"]);
+const BEDGRAPH: Format = named(
+    "bedGraph",
+    UCSC_META,
+    Header::Hash,
+    &["chrom", "chromStart", "chromEnd", "dataValue"],
+);
 const NARROWPEAK: Format = named(
     "narrowPeak",
     UCSC_META,
     Header::Hash,
-    &["chrom", "chromStart", "chromEnd", "name", "score", "strand", "signalValue", "pValue", "qValue", "peak"],
+    &[
+        "chrom",
+        "chromStart",
+        "chromEnd",
+        "name",
+        "score",
+        "strand",
+        "signalValue",
+        "pValue",
+        "qValue",
+        "peak",
+    ],
 );
 const BROADPEAK: Format = named(
     "broadPeak",
     UCSC_META,
     Header::Hash,
-    &["chrom", "chromStart", "chromEnd", "name", "score", "strand", "signalValue", "pValue", "qValue"],
+    &[
+        "chrom",
+        "chromStart",
+        "chromEnd",
+        "name",
+        "score",
+        "strand",
+        "signalValue",
+        "pValue",
+        "qValue",
+    ],
 );
 const BEDPE: Format = named(
     "BEDPE",
     UCSC_META,
     Header::Hash,
-    &["chrom1", "start1", "end1", "chrom2", "start2", "end2", "name", "score", "strand1", "strand2"],
+    &[
+        "chrom1", "start1", "end1", "chrom2", "start2", "end2", "name", "score", "strand1",
+        "strand2",
+    ],
 );
 const GTF: Format = named(
     "GTF",
     &[b"#"],
     Header::Hash,
-    &["seqname", "source", "feature", "start", "end", "score", "strand", "frame", "attribute"],
+    &[
+        "seqname",
+        "source",
+        "feature",
+        "start",
+        "end",
+        "score",
+        "strand",
+        "frame",
+        "attribute",
+    ],
 );
 const GFF: Format = named(
     "GFF",
     &[b"#"],
     Header::Hash,
-    &["seqid", "source", "type", "start", "end", "score", "strand", "phase", "attributes"],
+    &[
+        "seqid",
+        "source",
+        "type",
+        "start",
+        "end",
+        "score",
+        "strand",
+        "phase",
+        "attributes",
+    ],
 );
 pub const SAM: Format = named(
     "SAM",
     &[b"@"],
     Header::None,
-    &["QNAME", "FLAG", "RNAME", "POS", "MAPQ", "CIGAR", "RNEXT", "PNEXT", "TLEN", "SEQ", "QUAL"],
+    &[
+        "QNAME", "FLAG", "RNAME", "POS", "MAPQ", "CIGAR", "RNEXT", "PNEXT", "TLEN", "SEQ", "QUAL",
+    ],
 );
 /// minimap2's Pairwise mApping Format; optional SAM-style tags follow.
 const PAF: Format = named(
     "PAF",
     &[],
     Header::None,
-    &["qname", "qlen", "qstart", "qend", "strand", "tname", "tlen", "tstart", "tend", "matches", "alnlen", "mapq"],
+    &[
+        "qname", "qlen", "qstart", "qend", "strand", "tname", "tlen", "tstart", "tend", "matches",
+        "alnlen", "mapq",
+    ],
 );
 /// A FASTA index (`samtools faidx`); FASTQ indexes add qualOffset.
-const FAI: Format =
-    named("FAI", &[], Header::None, &["name", "length", "offset", "lineBases", "lineWidth", "qualOffset"]);
+const FAI: Format = named(
+    "FAI",
+    &[],
+    Header::None,
+    &[
+        "name",
+        "length",
+        "offset",
+        "lineBases",
+        "lineWidth",
+        "qualOffset",
+    ],
+);
 /// BLAT's PSL. Its optional `psLayout` header spans five lines, the
 /// second of the column names starting with a tab.
 const PSL: Format = named(
     "PSL",
-    &[b"psLayout", b"match", b"\t", b"-", b"track", b"browser", b"#"],
+    &[
+        b"psLayout",
+        b"match",
+        b"\t",
+        b"-",
+        b"track",
+        b"browser",
+        b"#",
+    ],
     Header::None,
     &[
         "matches",
@@ -208,16 +299,22 @@ const BLAST: Format = named(
     &[b"#"],
     Header::None,
     &[
-        "qseqid", "sseqid", "pident", "length", "mismatch", "gapopen", "qstart", "qend", "sstart", "send", "evalue",
-        "bitscore",
+        "qseqid", "sseqid", "pident", "length", "mismatch", "gapopen", "qstart", "qend", "sstart",
+        "send", "evalue", "bitscore",
     ],
 );
 /// Mutation Annotation Format: `#version` then a header line. A `.maf`
 /// multiple alignment (`##maf`) isn't a table.
-const MAF: Format = Format { not: b"##maf", ..fmt("MAF", b'\t', false, &[b"#"], Header::First) };
+const MAF: Format = Format {
+    not: b"##maf",
+    ..fmt("MAF", b'\t', false, &[b"#"], Header::First)
+};
 /// Matrix Market (10x Genomics' `matrix.mtx`): `%` comments, a line of
 /// dimensions (rows, columns, entries), then one entry per line.
-const MTX: Format = Format { names: &["row", "column", "value"], ..fmt("MTX", b' ', false, &[b"%"], Header::Pinned) };
+const MTX: Format = Format {
+    names: &["row", "column", "value"],
+    ..fmt("MTX", b' ', false, &[b"%"], Header::Pinned)
+};
 /// 10x Genomics' features (or older genes) and barcodes files.
 const FEATURES: Format = named("10x features", &[], Header::None, &["id", "name", "type"]);
 const BARCODES: Format = named("10x barcodes", &[], Header::None, &["barcode"]);
@@ -228,9 +325,24 @@ const STAR_SJ: Format = named(
     "STAR junctions",
     &[],
     Header::None,
-    &["chrom", "intronStart", "intronEnd", "strand", "motif", "annotated", "unique", "multi", "maxOverhang"],
+    &[
+        "chrom",
+        "intronStart",
+        "intronEnd",
+        "strand",
+        "motif",
+        "annotated",
+        "unique",
+        "multi",
+        "maxOverhang",
+    ],
 );
-const STAR_COUNTS: Format = named("STAR counts", &[], Header::None, &["gene", "unstranded", "forward", "reverse"]);
+const STAR_COUNTS: Format = named(
+    "STAR counts",
+    &[],
+    Header::None,
+    &["gene", "unstranded", "forward", "reverse"],
+);
 
 const COMPRESSED: [&str; 5] = [".gz", ".bgz", ".bz2", ".xz", ".zst"];
 
@@ -291,8 +403,14 @@ impl Format {
     /// The format of a document: from its name, unless its contents say
     /// that's wrong, or else from its contents.
     pub fn for_doc(doc: &Document) -> Option<Format> {
-        let by_name = Format::for_name(&doc.name).filter(|f| f.not.is_empty() || !doc.head(f.not.len()).starts_with(f.not));
-        by_name.or_else(|| doc.line(0).1.starts_with(b"# Program:featureCounts").then_some(FEATURECOUNTS))
+        let by_name = Format::for_name(&doc.name)
+            .filter(|f| f.not.is_empty() || !doc.head(f.not.len()).starts_with(f.not));
+        by_name.or_else(|| {
+            doc.line(0)
+                .1
+                .starts_with(b"# Program:featureCounts")
+                .then_some(FEATURECOUNTS)
+        })
     }
 
     /// Guesses the separator from the first lines: the one found on the
@@ -311,7 +429,10 @@ impl Format {
         ];
         let mut best: Option<(usize, usize, Format)> = None;
         for (d, label, quotes) in candidates {
-            let counts: Vec<usize> = lines.iter().map(|l| l.iter().filter(|&&b| b == d).count()).collect();
+            let counts: Vec<usize> = lines
+                .iter()
+                .map(|l| l.iter().filter(|&&b| b == d).count())
+                .collect();
             let present = counts.iter().filter(|&&c| c > 0).count();
             if present == 0 {
                 continue;
@@ -319,7 +440,11 @@ impl Format {
             let consistent = counts.iter().filter(|&&c| c == counts[0]).count();
             let score = (present, consistent);
             if best.is_none_or(|(p, c, _)| score > (p, c)) {
-                best = Some((present, consistent, fmt(label, d, quotes, &[], Header::First)));
+                best = Some((
+                    present,
+                    consistent,
+                    fmt(label, d, quotes, &[], Header::First),
+                ));
             }
         }
         best.map(|(_, _, f)| f)
@@ -328,7 +453,10 @@ impl Format {
     /// An archive's table of contents (see `archive.rs`): tab-separated,
     /// `#` summary lines, a header row, and names in the last column.
     pub fn listing(label: &'static str) -> Format {
-        Format { wide_last: true, ..fmt(label, b'\t', false, &[b"#"], Header::First) }
+        Format {
+            wide_last: true,
+            ..fmt(label, b'\t', false, &[b"#"], Header::First)
+        }
     }
 
     /// This format under another name: BAM shown as SAM is labeled "BAM".
@@ -344,7 +472,11 @@ impl Format {
 
     /// Widest column `k` of `n` grows.
     fn max_width(&self, k: usize, n: usize) -> usize {
-        if self.wide_last && k + 1 == n { LONG_WIDTH } else { MAX_WIDTH }
+        if self.wide_last && k + 1 == n {
+            LONG_WIDTH
+        } else {
+            MAX_WIDTH
+        }
     }
 
     pub fn same_separator(&self, other: &Format) -> bool {
@@ -392,7 +524,12 @@ pub fn split(line: &[u8], delim: u8, quotes: bool) -> Vec<Field> {
             let end = memchr(delim, &line[i..]).map_or(line.len(), |p| i + p);
             (i, end, false, end)
         };
-        fields.push(Field { raw_start, start, end, quoted });
+        fields.push(Field {
+            raw_start,
+            start,
+            end,
+            quoted,
+        });
         match memchr(delim, &line[rest.min(line.len())..]) {
             Some(p) => i = rest + p + 1,
             None => break,
@@ -444,7 +581,10 @@ impl Table {
                 for i in 0..limit {
                     let text = doc.line(i).1;
                     let l: &[u8] = &text;
-                    if l.starts_with(b"#") && !l.starts_with(b"##") && memchr(format.delim, l).is_some() {
+                    if l.starts_with(b"#")
+                        && !l.starts_with(b"##")
+                        && memchr(format.delim, l).is_some()
+                    {
                         h = Some(i);
                     } else if !format.is_meta(l) {
                         break;
@@ -454,7 +594,14 @@ impl Table {
             }
             Header::None => None,
         };
-        let mut t = Table { format, header, widths: Vec::new(), colors: true, pin: true, cursor: 0 };
+        let mut t = Table {
+            format,
+            header,
+            widths: Vec::new(),
+            colors: true,
+            pin: true,
+            cursor: 0,
+        };
         // Size the columns from the start of the file; rows seen later can widen them.
         let mut bytes = 0;
         for i in 0..doc.line_count().min(1000) {
@@ -478,7 +625,9 @@ impl Table {
 
     /// The contents of column `k` (0-based) of a line; empty if it's short.
     pub fn field<'a>(&self, line: &'a [u8], k: usize) -> &'a [u8] {
-        self.split(line).get(k).map_or(&[], |f| &line[f.start..f.end])
+        self.split(line)
+            .get(k)
+            .map_or(&[], |f| &line[f.start..f.end])
     }
 
     pub fn kind(&self, line: usize, bytes: &[u8]) -> RowKind {
@@ -500,7 +649,11 @@ impl Table {
         let fields = self.split(line);
         for (k, f) in fields.iter().enumerate() {
             let max = self.format.max_width(k, fields.len());
-            let w = field_cells(line, f, lay, max).iter().map(|c| c.width as usize).sum::<usize>().clamp(1, max);
+            let w = field_cells(line, f, lay, max)
+                .iter()
+                .map(|c| c.width as usize)
+                .sum::<usize>()
+                .clamp(1, max);
             match self.widths.get_mut(k) {
                 Some(cur) => *cur = (*cur).max(w),
                 None => self.widths.push(w),
@@ -519,7 +672,12 @@ impl Table {
         let from_file = self
             .header
             .filter(|_| self.format.header != Header::Pinned)
-            .map(|h| String::from_utf8_lossy(self.field(&doc.line(h).1, k)).trim_start_matches('#').trim().to_string());
+            .map(|h| {
+                String::from_utf8_lossy(self.field(&doc.line(h).1, k))
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_string()
+            });
         match from_file {
             Some(name) => (!name.is_empty()).then_some(name),
             None => self.format.names.get(k).map(|n| n.to_string()),
@@ -543,11 +701,20 @@ impl Table {
     pub fn row_cells(&self, line: &[u8], lay: &Lay) -> Vec<TCell> {
         let fields = self.split(line);
         let mut out = Vec::new();
-        let plain = |ch, byte| Cell { ch, width: 1, kind: CellKind::Text, byte, ansi: Default::default() };
+        let plain = |ch, byte| Cell {
+            ch,
+            width: 1,
+            kind: CellKind::Text,
+            byte,
+            ansi: Default::default(),
+        };
         for (k, f) in fields.iter().enumerate() {
             if k > 0 {
                 let byte = f.raw_start.saturating_sub(1);
-                out.extend(SEP.chars().map(|ch| TCell { cell: plain(ch, byte), col: None }));
+                out.extend(SEP.chars().map(|ch| TCell {
+                    cell: plain(ch, byte),
+                    col: None,
+                }));
             }
             let max = self.format.max_width(k, fields.len());
             let cells = field_cells(line, f, lay, max);
@@ -558,7 +725,14 @@ impl Table {
             if natural > width {
                 for c in &cells {
                     if used + c.width as usize > width - 1 {
-                        out.push(TCell { cell: Cell { ch: '…', width: 1, ..*c }, col });
+                        out.push(TCell {
+                            cell: Cell {
+                                ch: '…',
+                                width: 1,
+                                ..*c
+                            },
+                            col,
+                        });
                         used += 1;
                         break;
                     }
@@ -570,7 +744,10 @@ impl Table {
                 used = natural;
             }
             if k + 1 < fields.len() {
-                out.extend((used..width).map(|_| TCell { cell: plain(' ', f.end), col }));
+                out.extend((used..width).map(|_| TCell {
+                    cell: plain(' ', f.end),
+                    col,
+                }));
             }
         }
         out
@@ -614,12 +791,20 @@ mod tests {
         let b = line.as_bytes();
         split(b, delim, quotes)
             .iter()
-            .map(|f| field_cells(b, f, &lay, MAX_WIDTH).iter().map(|c| c.ch).collect())
+            .map(|f| {
+                field_cells(b, f, &lay, MAX_WIDTH)
+                    .iter()
+                    .map(|c| c.ch)
+                    .collect()
+            })
             .collect()
     }
 
     fn row(t: &Table, line: &str) -> String {
-        t.row_cells(line.as_bytes(), &lay).iter().map(|c| c.cell.ch).collect()
+        t.row_cells(line.as_bytes(), &lay)
+            .iter()
+            .map(|c| c.cell.ch)
+            .collect()
     }
 
     fn doc(name: &str, s: &str) -> Document {
@@ -666,7 +851,11 @@ mod tests {
         assert_eq!(label("filtered/features.tsv.gz"), Some("10x features"));
         assert_eq!(label("filtered/barcodes.tsv.gz"), Some("10x barcodes"));
         assert_eq!(label("other/genes.tsv"), Some("10x features"));
-        assert_eq!(label("my_barcodes.tsv"), Some("TSV"), "only the 10x name itself");
+        assert_eq!(
+            label("my_barcodes.tsv"),
+            Some("TSV"),
+            "only the 10x name itself"
+        );
         assert_eq!(label("s1_SJ.out.tab"), Some("STAR junctions"));
         assert_eq!(label("s1_ReadsPerGene.out.tab"), Some("STAR counts"));
         assert_eq!(label("quant.sf"), Some("TSV"));
@@ -692,14 +881,25 @@ mod tests {
         let label = |s| Format::sniff(&doc("x", s)).map(|f| f.label);
         assert_eq!(label("a,b,c\n1,2,3\n"), Some("CSV"));
         assert_eq!(label("a\tb\n1\t2\n"), Some("TSV"));
-        assert_eq!(label("a;b;c\n1;2,5;3\n4;5;6\n"), Some("SSV"), "semicolons on every line beat a stray comma");
-        assert_eq!(label("# a,b\nx|y\n"), Some("PSV"), "comment lines are ignored");
+        assert_eq!(
+            label("a;b;c\n1;2,5;3\n4;5;6\n"),
+            Some("SSV"),
+            "semicolons on every line beat a stray comma"
+        );
+        assert_eq!(
+            label("# a,b\nx|y\n"),
+            Some("PSV"),
+            "comment lines are ignored"
+        );
         assert_eq!(label("just words\nhere\n"), None);
     }
 
     #[test]
     fn headers_and_metadata() {
-        let vcf = doc("x.vcf", "##fileformat=VCFv4.2\n##INFO=<x>\n#CHROM\tPOS\tID\nchr1\t100\trs1\n");
+        let vcf = doc(
+            "x.vcf",
+            "##fileformat=VCFv4.2\n##INFO=<x>\n#CHROM\tPOS\tID\nchr1\t100\trs1\n",
+        );
         let t = Table::new(&vcf, VCF, &lay);
         assert_eq!(t.header, Some(2));
         assert_eq!(t.kind(0, &vcf.line(0).1), RowKind::Meta);
@@ -721,18 +921,34 @@ mod tests {
     #[test]
     fn content_overrides_and_detects_formats() {
         let label = |name, s| Format::for_doc(&doc(name, s)).map(|f| f.label);
-        assert_eq!(label("x.maf", "#version 2.4\nHugo_Symbol\tChromosome\nTP53\t17\n"), Some("MAF"));
-        assert_eq!(label("x.maf", "##maf version=1\na score=0\ns hg38.chr1 0 3 + 10 ACG\n"), None, "an alignment");
+        assert_eq!(
+            label("x.maf", "#version 2.4\nHugo_Symbol\tChromosome\nTP53\t17\n"),
+            Some("MAF")
+        );
+        assert_eq!(
+            label(
+                "x.maf",
+                "##maf version=1\na score=0\ns hg38.chr1 0 3 + 10 ACG\n"
+            ),
+            None,
+            "an alignment"
+        );
         let fc = "# Program:featureCounts v2.0.6; Command:...\nGeneid\tChr\tStart\ts1.bam\nG1\tchr1\t5\t3\n";
         assert_eq!(label("counts.txt", fc), Some("featureCounts"));
-        assert_eq!(Table::new(&doc("counts.txt", fc), FEATURECOUNTS, &lay).header, Some(1));
+        assert_eq!(
+            Table::new(&doc("counts.txt", fc), FEATURECOUNTS, &lay).header,
+            Some(1)
+        );
         assert_eq!(label("notes.txt", "# a comment\nplain text\n"), None);
     }
 
     #[test]
     fn column_names_from_the_file_or_the_format() {
         let name = |t: &Table, d: &Document, k| t.column_name(d, k);
-        let paf = doc("a.paf", "r1\t100\t0\t100\t+\tchr1\t5000\t10\t110\t98\t100\t60\ttp:A:P\n");
+        let paf = doc(
+            "a.paf",
+            "r1\t100\t0\t100\t+\tchr1\t5000\t10\t110\t98\t100\t60\ttp:A:P\n",
+        );
         let t = Table::new(&paf, PAF, &lay);
         assert_eq!(t.header, None);
         assert_eq!(name(&t, &paf, 0).as_deref(), Some("qname"));
@@ -745,25 +961,38 @@ mod tests {
         assert_eq!(name(&t, &bed, 1).as_deref(), Some("begin"));
         assert_eq!(name(&t, &bed, 3), None);
         let bed = doc("x.bed", "track name=x\nchr1\t1\t5\n");
-        assert_eq!(name(&Table::new(&bed, BED, &lay), &bed, 1).as_deref(), Some("chromStart"));
+        assert_eq!(
+            name(&Table::new(&bed, BED, &lay), &bed, 1).as_deref(),
+            Some("chromStart")
+        );
 
         let sam = doc("x.sam", "@HD\tVN:1.6\nr1\t0\tchr1\n");
-        assert_eq!(name(&Table::new(&sam, SAM, &lay), &sam, 5).as_deref(), Some("CIGAR"));
+        assert_eq!(
+            name(&Table::new(&sam, SAM, &lay), &sam, 5).as_deref(),
+            Some("CIGAR")
+        );
     }
 
     #[test]
     fn psl_header_lines_are_metadata() {
-        let psl =
-            doc("x.psl", "psLayout version 3\n\nmatch\tmis- \trep.\n\tmatch\tmatch\n---------------------\n20\t0\t0\n");
+        let psl = doc(
+            "x.psl",
+            "psLayout version 3\n\nmatch\tmis- \trep.\n\tmatch\tmatch\n---------------------\n20\t0\t0\n",
+        );
         let t = Table::new(&psl, PSL, &lay);
-        let kinds: Vec<RowKind> = (0..psl.line_count()).map(|i| t.kind(i, &psl.line(i).1)).collect();
+        let kinds: Vec<RowKind> = (0..psl.line_count())
+            .map(|i| t.kind(i, &psl.line(i).1))
+            .collect();
         assert_eq!(kinds[..5], [RowKind::Meta; 5]);
         assert_eq!(kinds[5], RowKind::Data);
     }
 
     #[test]
     fn matrix_market_pins_its_dimensions_and_names_its_columns() {
-        let mtx = doc("matrix.mtx", "%%MatrixMarket matrix coordinate integer general\n%\n3 2 2\n1 1 5\n3 2 7\n");
+        let mtx = doc(
+            "matrix.mtx",
+            "%%MatrixMarket matrix coordinate integer general\n%\n3 2 2\n1 1 5\n3 2 7\n",
+        );
         let t = Table::new(&mtx, MTX, &lay);
         assert_eq!(t.header, Some(2), "the dimensions line stays at the top");
         assert_eq!(t.column_name(&mtx, 0).as_deref(), Some("row"), "not \"3\"");

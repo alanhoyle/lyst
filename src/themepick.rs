@@ -40,8 +40,19 @@ impl ThemePicker {
     pub fn new(saved: HlConfig) -> Self {
         let choices = highlight::theme_choices(saved.truecolor());
         let current = saved.current_theme();
-        let start = choices.iter().position(|c| c.name.eq_ignore_ascii_case(current)).unwrap_or(0);
-        ThemePicker { choices, sel: start, start, saved, top: 0, shown: 1, first_y: 0 }
+        let start = choices
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(current))
+            .unwrap_or(0);
+        ThemePicker {
+            choices,
+            sel: start,
+            start,
+            saved,
+            top: 0,
+            shown: 1,
+            first_y: 0,
+        }
     }
 
     /// The selected theme's name.
@@ -82,7 +93,11 @@ impl ThemePicker {
             MouseEventKind::ScrollUp => self.select(self.sel.saturating_sub(1)),
             MouseEventKind::Down(MouseButton::Left) => {
                 let y = m.row as usize;
-                match y.checked_sub(self.first_y).filter(|&r| r < self.shown).map(|r| self.top + r) {
+                match y
+                    .checked_sub(self.first_y)
+                    .filter(|&r| r < self.shown)
+                    .map(|r| self.top + r)
+                {
                     Some(i) if i < self.choices.len() => self.select(i),
                     _ => Pick::Stay,
                 }
@@ -103,9 +118,13 @@ impl ThemePicker {
     /// ignoring case and wrapping around.
     fn next_starting_with(&self, c: char) -> Option<usize> {
         let n = self.choices.len();
-        (1..=n)
-            .map(|d| (self.sel + d) % n)
-            .find(|&i| self.choices[i].name.chars().next().is_some_and(|f| f.eq_ignore_ascii_case(&c)))
+        (1..=n).map(|d| (self.sel + d) % n).find(|&i| {
+            self.choices[i]
+                .name
+                .chars()
+                .next()
+                .is_some_and(|f| f.eq_ignore_ascii_case(&c))
+        })
     }
 
     /// How many of `rows` text rows the picker covers: a title and the
@@ -126,7 +145,13 @@ impl ThemePicker {
         note: &str,
     ) -> io::Result<()> {
         let mut p = Painter::new(width);
-        p.text(Style { bold: true, ..theme.status }, &format!(" Theme: {}", self.selected()));
+        p.text(
+            Style {
+                bold: true,
+                ..theme.status
+            },
+            &format!(" Theme: {}", self.selected()),
+        );
         p.text(theme.status, note);
         p.finish(out, first_y, theme.status)?;
 
@@ -137,14 +162,22 @@ impl ThemePicker {
         } else if self.shown > 0 && self.sel >= self.top + self.shown {
             self.top = self.sel + 1 - self.shown;
         }
-        let name_w = self.choices.iter().map(|c| c.name.width()).max().unwrap_or(0);
+        let name_w = self
+            .choices
+            .iter()
+            .map(|c| c.name.width())
+            .max()
+            .unwrap_or(0);
         for row in 0..self.shown {
             let mut p = Painter::new(width);
             if let Some(c) = self.choices.get(self.top + row) {
                 let selected = self.top + row == self.sel;
                 let marker = if selected { '▸' } else { ' ' };
                 let pad = " ".repeat(name_w - c.name.width());
-                p.text(if selected { theme.select } else { theme.text }, &format!("{marker} {}{pad} ", c.name));
+                p.text(
+                    if selected { theme.select } else { theme.text },
+                    &format!("{marker} {}{pad} ", c.name),
+                );
                 p.text(theme.text, " ");
                 match &c.path {
                     // User themes are made for their own syntaxes: name the
@@ -174,12 +207,18 @@ mod tests {
     fn picker() -> ThemePicker {
         let mut p = ThemePicker::new(HlConfig::new(true, None, None).unwrap());
         // A frame sets where the choices are: title on row 10, choices from 11.
-        p.draw(&mut Vec::new(), 10, 6, 80, &Theme::new(false), "").unwrap();
+        p.draw(&mut Vec::new(), 10, 6, 80, &Theme::new(false), "")
+            .unwrap();
         p
     }
 
     fn mouse(kind: MouseEventKind, row: u16) -> MouseEvent {
-        MouseEvent { kind, column: 5, row, modifiers: KeyModifiers::NONE }
+        MouseEvent {
+            kind,
+            column: 5,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
     }
 
     #[test]
@@ -187,33 +226,65 @@ mod tests {
         let mut p = picker();
         assert_eq!(p.selected(), "ansi");
         assert!(p.unchanged());
-        assert_eq!(p.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)), Pick::Stay, "already first");
-        assert_eq!(p.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE)), Pick::Preview);
+        assert_eq!(
+            p.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            Pick::Stay,
+            "already first"
+        );
+        assert_eq!(
+            p.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE)),
+            Pick::Preview
+        );
         assert_eq!(p.sel, p.choices.len() - 1);
-        assert_eq!(p.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Pick::Keep);
-        assert_eq!(p.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)), Pick::Cancel);
+        assert_eq!(
+            p.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Pick::Keep
+        );
+        assert_eq!(
+            p.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Pick::Cancel
+        );
     }
 
     #[test]
     fn letters_cycle_through_names_starting_with_them() {
         let mut p = picker();
-        let c: Vec<usize> = (0..p.choices.len()).filter(|&i| p.choices[i].name.starts_with(['c', 'C'])).collect();
+        let c: Vec<usize> = (0..p.choices.len())
+            .filter(|&i| p.choices[i].name.starts_with(['c', 'C']))
+            .collect();
         assert!(c.len() > 1, "several Catppuccin themes");
         for &i in c.iter().chain(&c[..1]) {
-            assert_eq!(p.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)), Pick::Preview);
+            assert_eq!(
+                p.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)),
+                Pick::Preview
+            );
             assert_eq!(p.sel, i);
         }
-        assert_eq!(p.key(KeyEvent::new(KeyCode::Char('~'), KeyModifiers::NONE)), Pick::Stay);
+        assert_eq!(
+            p.key(KeyEvent::new(KeyCode::Char('~'), KeyModifiers::NONE)),
+            Pick::Stay
+        );
     }
 
     #[test]
     fn clicks_select_the_theme_under_them_and_the_wheel_moves() {
         let mut p = picker();
         assert_eq!((p.first_y, p.shown), (11, 5));
-        assert_eq!(p.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 13)), Pick::Preview);
+        assert_eq!(
+            p.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 13)),
+            Pick::Preview
+        );
         assert_eq!(p.sel, 2);
-        assert_eq!(p.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10)), Pick::Stay, "the title");
-        assert_eq!(p.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 16)), Pick::Stay, "below the list");
+        assert_eq!(
+            p.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10)),
+            Pick::Stay,
+            "the title"
+        );
+        assert_eq!(
+            p.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 16)),
+            Pick::Stay,
+            "below the list"
+        );
         assert_eq!(p.mouse(mouse(MouseEventKind::ScrollDown, 0)), Pick::Preview);
         assert_eq!(p.sel, 3);
         assert_eq!(p.mouse(mouse(MouseEventKind::ScrollUp, 0)), Pick::Preview);

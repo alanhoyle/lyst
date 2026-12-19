@@ -100,16 +100,23 @@ mod tests {
     fn jobs_carry_limits_and_cancellation_to_their_thread_only() {
         assert_eq!(limits(), Limits::FULL);
         assert!(current().is_none());
-        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let job = Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            limits: Limits::PREVIEW,
+        };
         run(job.clone(), || {
             assert_eq!(limits(), Limits::PREVIEW);
             assert!(!current().unwrap().canceled());
             job.cancel.store(true, Ordering::Relaxed);
             assert!(current().unwrap().canceled());
             // Another thread isn't part of it unless it enters it.
-            std::thread::spawn(|| assert_eq!(limits(), Limits::FULL)).join().unwrap();
+            std::thread::spawn(|| assert_eq!(limits(), Limits::FULL))
+                .join()
+                .unwrap();
             let carried = current();
-            std::thread::spawn(move || enter(carried, || assert!(current().unwrap().canceled()))).join().unwrap();
+            std::thread::spawn(move || enter(carried, || assert!(current().unwrap().canceled())))
+                .join()
+                .unwrap();
         });
         assert_eq!(limits(), Limits::FULL);
     }

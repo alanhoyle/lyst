@@ -117,7 +117,11 @@ pub fn convert(src: &[u8], max: usize) -> Rtf {
         src,
         i: 0,
         doc_cp: 1252,
-        state: State { dest: Dest::Body, uc: 1, cp: 1252 },
+        state: State {
+            dest: Dest::Body,
+            uc: 1,
+            cp: 1252,
+        },
         stack: Vec::new(),
         fonts: Vec::new(),
         font: None,
@@ -232,7 +236,9 @@ impl Converter<'_> {
     }
 
     fn control(&mut self) {
-        let Some(&c) = self.src.get(self.i) else { return };
+        let Some(&c) = self.src.get(self.i) else {
+            return;
+        };
         if !c.is_ascii_alphabetic() {
             self.i += 1;
             return self.symbol(c);
@@ -249,7 +255,9 @@ impl Converter<'_> {
         while self.src.get(self.i).is_some_and(u8::is_ascii_digit) {
             self.i += 1;
         }
-        let param: Option<i32> = std::str::from_utf8(&self.src[num_start..self.i]).ok().and_then(|n| n.parse().ok());
+        let param: Option<i32> = std::str::from_utf8(&self.src[num_start..self.i])
+            .ok()
+            .and_then(|n| n.parse().ok());
         // A space ends a control word, and is part of it.
         if self.src.get(self.i) == Some(&b' ') {
             self.i += 1;
@@ -260,7 +268,10 @@ impl Converter<'_> {
     fn symbol(&mut self, c: u8) {
         match c {
             b'\'' => {
-                let hex = self.src.get(self.i..self.i + 2).and_then(|h| std::str::from_utf8(h).ok());
+                let hex = self
+                    .src
+                    .get(self.i..self.i + 2)
+                    .and_then(|h| std::str::from_utf8(h).ok());
                 if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                     self.i += 2;
                     self.byte(b);
@@ -290,7 +301,10 @@ impl Converter<'_> {
     fn word(&mut self, word: &str, param: Option<i32>) {
         // \bin's bytes are data, whatever the destination.
         if word == "bin" {
-            self.i = self.i.saturating_add(param.unwrap_or(0).max(0) as usize).min(self.src.len());
+            self.i = self
+                .i
+                .saturating_add(param.unwrap_or(0).max(0) as usize)
+                .min(self.src.len());
             return;
         }
         let star = std::mem::take(&mut self.star);
@@ -328,7 +342,11 @@ impl Converter<'_> {
             "f" => {
                 self.flush();
                 let f = param.unwrap_or(0);
-                self.state.cp = self.fonts.iter().find(|(n, _)| *n == f).map_or(self.doc_cp, |&(_, cp)| cp);
+                self.state.cp = self
+                    .fonts
+                    .iter()
+                    .find(|(n, _)| *n == f)
+                    .map_or(self.doc_cp, |&(_, cp)| cp);
             }
             "uc" => self.state.uc = param.unwrap_or(1).max(0) as usize,
             "u" => {
@@ -382,7 +400,11 @@ impl Converter<'_> {
                 self.fonts.push((f, self.doc_cp));
             }
             "fcharset" | "cpg" => {
-                let cp = if word == "cpg" { param.map(|p| p.max(0) as u32) } else { charset_cp(param.unwrap_or(0)) };
+                let cp = if word == "cpg" {
+                    param.map(|p| p.max(0) as u32)
+                } else {
+                    charset_cp(param.unwrap_or(0))
+                };
                 if let (Some(f), Some(cp)) = (self.font, cp)
                     && let Some(e) = self.fonts.iter_mut().rev().find(|(n, _)| *n == f)
                 {
@@ -400,14 +422,17 @@ impl Converter<'_> {
         } else if let Some(k) = DATES.iter().position(|(w, _)| *w == word) {
             self.state.dest = Dest::Date(k);
         } else if let Dest::Date(k) = self.state.dest
-            && let Some(p) = ["yr", "mo", "dy", "hr", "min"].iter().position(|w| *w == word)
+            && let Some(p) = ["yr", "mo", "dy", "hr", "min"]
+                .iter()
+                .position(|w| *w == word)
         {
             self.dates[k][p] = param.unwrap_or(0);
         } else if matches!(self.state.dest, Dest::Field(_)) {
             match word {
                 "u" => {
                     let n = param.unwrap_or(0);
-                    let c = char::from_u32(if n < 0 { n + 65536 } else { n } as u32).unwrap_or('\u{fffd}');
+                    let c = char::from_u32(if n < 0 { n + 65536 } else { n } as u32)
+                        .unwrap_or('\u{fffd}');
                     self.push(c.encode_utf8(&mut [0; 4]));
                     self.skip = self.state.uc;
                 }
@@ -446,7 +471,16 @@ fn charset_cp(charset: i32) -> Option<u32> {
 /// Bytes in code page `cp` as text.
 fn decode(bytes: &[u8], cp: u32) -> String {
     if cp == 437 {
-        return bytes.iter().map(|&b| if b < 0x80 { b as char } else { crate::encoding::cp437(b) }).collect();
+        return bytes
+            .iter()
+            .map(|&b| {
+                if b < 0x80 {
+                    b as char
+                } else {
+                    crate::encoding::cp437(b)
+                }
+            })
+            .collect();
     }
     let enc: &'static Encoding = match cp {
         65001 => encoding_rs::UTF_8,
@@ -486,7 +520,10 @@ Caf\'e9 \'97 \'93quoted\'94\tab next\line
 \emdash\~\ldblquote x\rdblquote\par
 \\ \{ \}\
 done}";
-        assert_eq!(text(rtf), "First bold line.\nCafé — “quoted”\tnext\n—\u{a0}“x”\n\\ { }\ndone");
+        assert_eq!(
+            text(rtf),
+            "First bold line.\nCafé — “quoted”\tnext\n—\u{a0}“x”\n\\ { }\ndone"
+        );
     }
 
     #[test]
@@ -506,7 +543,10 @@ done}";
 
     #[test]
     fn code_pages_from_the_document_or_the_font() {
-        assert_eq!(text(r"{\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2}"), "Привет");
+        assert_eq!(
+            text(r"{\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2}"),
+            "Привет"
+        );
         // A Japanese font in a Western document: its bytes are Shift-JIS,
         // a character in two escapes.
         let rtf = r"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}{\f1\fcharset128 MS Gothic;}}\f0 A \f1\'93\'fa\'96\'7b\f0  \'e9}";

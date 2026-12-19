@@ -10,7 +10,9 @@ use std::sync::atomic::AtomicBool;
 /// Whether `name` is a comic book's, by its extension.
 pub fn is_comic_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".cbz", ".cbr", ".cb7", ".cbt"].iter().any(|e| lower.ends_with(e))
+    [".cbz", ".cbr", ".cb7", ".cbt"]
+        .iter()
+        .any(|e| lower.ends_with(e))
 }
 
 /// Whether the archive `index`, named `name`, is a comic book: named as one,
@@ -22,7 +24,11 @@ pub fn is_comic(name: &str, index: &Index) -> bool {
 /// The archive's pages, in reading order: its images, sorted by name the
 /// way people number pages (2 before 10), leaving out what macOS adds.
 pub fn pages(index: &Index) -> Vec<&Entry> {
-    let mut pages: Vec<&Entry> = index.entries.iter().filter(|e| !e.is_dir && e.link.is_none() && is_page(&e.name)).collect();
+    let mut pages: Vec<&Entry> = index
+        .entries
+        .iter()
+        .filter(|e| !e.is_dir && e.link.is_none() && is_page(&e.name))
+        .collect();
     pages.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     pages
 }
@@ -33,7 +39,11 @@ fn is_page(name: &str) -> bool {
         return false;
     }
     let lower = base.to_ascii_lowercase();
-    [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"].iter().any(|e| lower.ends_with(e))
+    [
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+    ]
+    .iter()
+    .any(|e| lower.ends_with(e))
 }
 
 /// Compares names with runs of digits taken as numbers, ignoring case.
@@ -48,7 +58,11 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                 let da = a.iter().take_while(|c| c.is_ascii_digit()).count();
                 let db = b.iter().take_while(|c| c.is_ascii_digit()).count();
                 let (na, nb) = (trim_zeros(&a[..da]), trim_zeros(&b[..db]));
-                let order = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb)).then_with(|| da.cmp(&db));
+                let order = na
+                    .len()
+                    .cmp(&nb.len())
+                    .then_with(|| na.cmp(nb))
+                    .then_with(|| da.cmp(&db));
                 if order.is_ne() {
                     return order;
                 }
@@ -74,7 +88,12 @@ fn trim_zeros(digits: &[u8]) -> &[u8] {
 fn comic_info(index: &Index) -> Option<&Entry> {
     index.entries.iter().find(|e| {
         let name = e.name.trim_start_matches('/');
-        !e.is_dir && name.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case("ComicInfo.xml")) && name.matches('/').count() <= 1
+        !e.is_dir
+            && name
+                .rsplit('/')
+                .next()
+                .is_some_and(|b| b.eq_ignore_ascii_case("ComicInfo.xml"))
+            && name.matches('/').count() <= 1
     })
 }
 
@@ -105,13 +124,23 @@ pub fn cover(index: &Index, cancel: &AtomicBool) -> io::Result<Option<Vec<u8>>> 
 /// listing `text` of a comic book, `index`'s.
 pub fn annotate(text: &mut Vec<u8>, index: &mut Index, cancel: &AtomicBool) {
     let pages = pages(index).len();
-    let mut lines = vec![format!("# Comic book: {}", crate::data::plural(pages, "page", "pages"))];
+    let mut lines = vec![format!(
+        "# Comic book: {}",
+        crate::data::plural(pages, "page", "pages")
+    )];
     if let Some(e) = comic_info(index)
         && let Ok(xml) = read_entry(index, e, cancel)
     {
-        lines.extend(info_lines(&String::from_utf8_lossy(&xml)).into_iter().map(|(k, v)| format!("# {k}: {v}")));
+        lines.extend(
+            info_lines(&String::from_utf8_lossy(&xml))
+                .into_iter()
+                .map(|(k, v)| format!("# {k}: {v}")),
+        );
     }
-    let at = text.iter().position(|&b| b == b'\n').map_or(text.len(), |p| p + 1);
+    let at = text
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(text.len(), |p| p + 1);
     let mut added = Vec::new();
     for l in &lines {
         archive::clean_into(&mut added, l.as_bytes());
@@ -177,7 +206,10 @@ fn element(xml: &str, tag: &str) -> Option<String> {
     let start = xml.find(&open)? + open.len();
     let end = start + xml[start..].find(&format!("</{tag}>"))?;
     let raw = &xml[start..end];
-    let raw = raw.strip_prefix("<![CDATA[").and_then(|r| r.strip_suffix("]]>")).map_or_else(|| unescape(raw), str::to_string);
+    let raw = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|r| r.strip_suffix("]]>"))
+        .map_or_else(|| unescape(raw), str::to_string);
     Some(raw.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
@@ -230,7 +262,10 @@ pub(crate) mod tests {
     fn pages_are_in_the_order_people_number_them() {
         let mut names = vec!["p10.jpg", "p2.jpg", "P1.png", "p02b.jpg", "cover.JPG"];
         names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(names, ["cover.JPG", "P1.png", "p2.jpg", "p02b.jpg", "p10.jpg"]);
+        assert_eq!(
+            names,
+            ["cover.JPG", "P1.png", "p2.jpg", "p02b.jpg", "p10.jpg"]
+        );
         assert!(is_page("Issue 1/001.jpg"));
         assert!(!is_page("__MACOSX/Issue 1/._001.jpg"));
         assert!(!is_page("._001.jpg"));
@@ -271,14 +306,22 @@ pub(crate) mod tests {
     /// A comic book of three pages (the sample photo) and a ComicInfo.xml,
     /// as a CBR (RAR 5) or a CBT (tar), its pages out of order.
     pub(crate) fn sample(tag: &str, ext: &str) -> std::path::PathBuf {
-        let photo = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/samples/photo.jpg")).unwrap();
+        let photo =
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/samples/photo.jpg")).unwrap();
         let info = b"<ComicInfo><Series>Sample</Series><Number>1</Number><Writer>Someone</Writer></ComicInfo>".to_vec();
-        let files = [("p10.jpg", photo.clone()), ("ComicInfo.xml", info), ("p2.jpg", photo.clone()), ("p1.jpg", photo)];
-        let path = std::env::temp_dir().join(format!("lyst-comic-{tag}-{}.{ext}", std::process::id()));
+        let files = [
+            ("p10.jpg", photo.clone()),
+            ("ComicInfo.xml", info),
+            ("p2.jpg", photo.clone()),
+            ("p1.jpg", photo),
+        ];
+        let path =
+            std::env::temp_dir().join(format!("lyst-comic-{tag}-{}.{ext}", std::process::id()));
         let bytes = if ext == "cbr" {
             let mut b = rars::Builder::new(rars::ArchiveVersion::Rar50);
             for (n, d) in &files {
-                b.add_bytes(n.as_bytes().to_vec(), d.clone(), None, None).unwrap();
+                b.add_bytes(n.as_bytes().to_vec(), d.clone(), None, None)
+                    .unwrap();
             }
             b.to_bytes().unwrap()
         } else {
@@ -303,10 +346,18 @@ pub(crate) mod tests {
             let path = sample("cover", ext);
             match read(&path, &crate::browser::Listing::plain(false), (40, 20)) {
                 Loaded::Cover(doc, picture, about) => {
-                    assert!(about.starts_with(&format!("{label} comic  3 pages  ")), "{about}");
+                    assert!(
+                        about.starts_with(&format!("{label} comic  3 pages  ")),
+                        "{about}"
+                    );
                     assert_eq!(picture.size, (64, 48));
                     let text = String::from_utf8(doc.all().to_vec()).unwrap();
-                    assert!(text.contains("\n# Comic book: 3 pages\n# Series: Sample #1\n# Writer: Someone\n"), "{text}");
+                    assert!(
+                        text.contains(
+                            "\n# Comic book: 3 pages\n# Series: Sample #1\n# Writer: Someone\n"
+                        ),
+                        "{text}"
+                    );
                     // The listing's rows still start where its index says.
                     let index = doc.archive.as_ref().unwrap();
                     let first = text.lines().nth(index.first_row).unwrap();
@@ -359,7 +410,11 @@ pub(crate) mod tests {
             let edge = x < 6 || y < 6 || x >= w - 6 || y >= h - 6;
             // Lighter toward the top, as a sky.
             let shade = |c: u8| (c as u32 + (h - y) * 60 / h).min(255) as u8;
-            image::Rgb(if edge { [20, 20, 20] } else { [shade(bg[0]), shade(bg[1]), shade(bg[2])] })
+            image::Rgb(if edge {
+                [20, 20, 20]
+            } else {
+                [shade(bg[0]), shade(bg[1]), shade(bg[2])]
+            })
         });
         let text = n.to_string();
         let scale = 10;
@@ -373,7 +428,11 @@ pub(crate) mod tests {
                         for dy in 0..scale {
                             for dx in 0..scale {
                                 let x = x0 + (i as u32 * 4 + col) * scale + dx;
-                                img.put_pixel(x, y0 + row as u32 * scale + dy, image::Rgb([250, 250, 250]));
+                                img.put_pixel(
+                                    x,
+                                    y0 + row as u32 * scale + dy,
+                                    image::Rgb([250, 250, 250]),
+                                );
                             }
                         }
                     }
@@ -381,7 +440,8 @@ pub(crate) mod tests {
             }
         }
         let mut png = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
         png
     }
 
@@ -392,7 +452,10 @@ pub(crate) mod tests {
     fn make_sample_comics() {
         let files: Vec<(String, Vec<u8>)> = vec![
             ("Issue 1/page10.png".into(), sample_page(10)),
-            ("Issue 1/ComicInfo.xml".into(), SAMPLE_INFO.as_bytes().to_vec()),
+            (
+                "Issue 1/ComicInfo.xml".into(),
+                SAMPLE_INFO.as_bytes().to_vec(),
+            ),
             ("Issue 1/page1.png".into(), sample_page(1)),
             ("Issue 1/page2.png".into(), sample_page(2)),
         ];
@@ -400,7 +463,8 @@ pub(crate) mod tests {
         // Zip, as most .cbz files are written: stored, the pictures being
         // compressed already.
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
         for (name, data) in &files {
             zip.start_file(name.as_str(), stored).unwrap();
             std::io::Write::write_all(&mut zip, data).unwrap();
@@ -410,7 +474,8 @@ pub(crate) mod tests {
         let when = rars::Timestamp::from_unix_seconds(1_796_000_000);
         let mut rar = rars::Builder::new(rars::ArchiveVersion::Rar50).solid(true);
         for (name, data) in &files {
-            rar.add_bytes(name.as_bytes().to_vec(), data.clone(), Some(when), None).unwrap();
+            rar.add_bytes(name.as_bytes().to_vec(), data.clone(), Some(when), None)
+                .unwrap();
         }
         std::fs::write(out("cbr"), rar.to_bytes().unwrap()).unwrap();
         // Tar.
@@ -439,12 +504,24 @@ pub(crate) mod tests {
     #[test]
     fn the_sample_comics_have_three_pages_in_reading_order() {
         for ext in ["cbz", "cbr", "cb7", "cbt"] {
-            let path = std::path::PathBuf::from(format!("{}/samples/comic.{ext}", env!("CARGO_MANIFEST_DIR")));
+            let path = std::path::PathBuf::from(format!(
+                "{}/samples/comic.{ext}",
+                env!("CARGO_MANIFEST_DIR")
+            ));
             let origin = crate::archive::Origin::file(&path).unwrap();
             let kind = crate::archive::detect(&origin).unwrap();
-            let (_, index) = crate::archive::listing(&origin, kind, &AtomicBool::new(false)).unwrap();
+            let (_, index) =
+                crate::archive::listing(&origin, kind, &AtomicBool::new(false)).unwrap();
             let names: Vec<&str> = pages(&index).iter().map(|e| e.name.as_str()).collect();
-            assert_eq!(names, ["Issue 1/page1.png", "Issue 1/page2.png", "Issue 1/page10.png"], "{ext}");
+            assert_eq!(
+                names,
+                [
+                    "Issue 1/page1.png",
+                    "Issue 1/page2.png",
+                    "Issue 1/page10.png"
+                ],
+                "{ext}"
+            );
             assert!(comic_info(&index).is_some(), "{ext}");
         }
     }

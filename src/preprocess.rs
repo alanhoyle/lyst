@@ -78,7 +78,10 @@ pub fn init(enabled: bool) {
             return None;
         }
         let env = |a: &str, b: &str| std::env::var(a).or_else(|_| std::env::var(b)).ok();
-        Preprocessor::parse(&env("LYST_OPEN", "LESSOPEN")?, env("LYST_CLOSE", "LESSCLOSE"))
+        Preprocessor::parse(
+            &env("LYST_OPEN", "LESSOPEN")?,
+            env("LYST_CLOSE", "LESSCLOSE"),
+        )
     });
 }
 
@@ -89,7 +92,9 @@ fn global() -> Option<&'static Preprocessor> {
 /// Filters a file. Returns the replacement contents and a label, or `None`
 /// to show the original file. Fails only if the user canceled.
 pub fn file(path: &Path) -> io::Result<Option<(Vec<u8>, String)>> {
-    let Some(p) = global().filter(|_| crate::job::limits().preprocess) else { return Ok(None) };
+    let Some(p) = global().filter(|_| crate::job::limits().preprocess) else {
+        return Ok(None);
+    };
     match p.run_file(path) {
         Ok(out) => Ok(out.map(|b| (b, p.label.clone()))),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
@@ -132,9 +137,18 @@ impl Preprocessor {
             .split_whitespace()
             .next()
             .and_then(|w| Path::new(w).file_name())
-            .map_or_else(|| "preprocessor".into(), |n| n.to_string_lossy().into_owned());
+            .map_or_else(
+                || "preprocessor".into(),
+                |n| n.to_string_lossy().into_owned(),
+            );
         let close = close.filter(|c| !c.trim().is_empty() && kind == Kind::File);
-        Some(Preprocessor { kind, stdin_too, cmd, close, label })
+        Some(Preprocessor {
+            kind,
+            stdin_too,
+            cmd,
+            close,
+            label,
+        })
     }
 
     fn run_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -142,7 +156,12 @@ impl Preprocessor {
         if self.kind != Kind::File {
             return self.run_pipe(&name, None);
         }
-        let (_, stdout) = run(shell(&substitute(&self.cmd, &[&name])), None, &self.label, &name)?;
+        let (_, stdout) = run(
+            shell(&substitute(&self.cmd, &[&name])),
+            None,
+            &self.label,
+            &name,
+        )?;
         let replacement = String::from_utf8_lossy(&stdout).trim().to_string();
         if replacement.is_empty() {
             return Ok(None);
@@ -160,7 +179,12 @@ impl Preprocessor {
 
     fn run_pipe(&self, name: &str, input: Option<&[u8]>) -> io::Result<Option<Vec<u8>>> {
         let shown = if name == "-" { "standard input" } else { name };
-        let (status, stdout) = run(shell(&substitute(&self.cmd, &[name])), input, &self.label, shown)?;
+        let (status, stdout) = run(
+            shell(&substitute(&self.cmd, &[name])),
+            input,
+            &self.label,
+            shown,
+        )?;
         Ok(match self.kind {
             Kind::Strict if status.success() => Some(stdout),
             Kind::Pipe if !stdout.is_empty() => Some(stdout),
@@ -175,11 +199,20 @@ impl Preprocessor {
 /// job's limits: past the time allowed it's killed with a `TimedOut`
 /// error, and past the output allowed the rest isn't read (the command
 /// then stops, its output going nowhere).
-fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::Result<(ExitStatus, Vec<u8>)> {
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        // stderr would scribble over the full-screen display.
-        .stderr(Stdio::null());
+fn run(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    label: &str,
+    name: &str,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    // stderr would scribble over the full-screen display.
+    .stderr(Stdio::null());
     // Own process group, so canceling also stops helpers like tar and gzip.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -206,8 +239,15 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
     });
 
     let start = Instant::now();
-    let mut progress = Progress { frame: 0, shown: false };
-    let wait = if job.is_some() { Duration::from_millis(20) } else { Duration::from_millis(100) };
+    let mut progress = Progress {
+        frame: 0,
+        shown: false,
+    };
+    let wait = if job.is_some() {
+        Duration::from_millis(20)
+    } else {
+        Duration::from_millis(100)
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -216,7 +256,10 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
         if limits.preprocess_time.is_some_and(|t| elapsed > t) {
             kill_tree(&mut child);
             let _ = reader.join();
-            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{label} took too long")));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{label} took too long"),
+            ));
         }
         if elapsed >= SHOW_AFTER {
             progress.show(label, name, elapsed);
@@ -242,7 +285,10 @@ fn run(mut cmd: Command, input: Option<&[u8]>, label: &str, name: &str) -> io::R
 /// gives the progress text from the work's state.
 pub fn stopper<S>(name: String, mut label: impl FnMut(&S) -> String) -> impl FnMut(&S) -> bool {
     let start = Instant::now();
-    let mut progress = Progress { frame: 0, shown: false };
+    let mut progress = Progress {
+        frame: 0,
+        shown: false,
+    };
     let mut shown_at = start;
     move |state| {
         let now = Instant::now();
@@ -271,7 +317,10 @@ pub fn with_progress<T: Send + 'static>(
     let carried = job.clone();
     let handle = std::thread::spawn(move || crate::job::enter(carried, || work(&flag)));
     let start = Instant::now();
-    let mut progress = Progress { frame: 0, shown: false };
+    let mut progress = Progress {
+        frame: 0,
+        shown: false,
+    };
     while !handle.is_finished() {
         if job.as_ref().is_some_and(crate::job::Job::canceled) {
             // The work stops at its next read, or is left to finish alone.
@@ -299,7 +348,9 @@ pub fn with_progress<T: Send + 'static>(
         }
     }
     progress.clear();
-    handle.join().map_err(|_| io::Error::other(format!("{label} failed")))
+    handle
+        .join()
+        .map_err(|_| io::Error::other(format!("{label} failed")))
 }
 
 /// Sleeps up to `d`; on screen, returns true early if Esc or Ctrl-C is pressed.
@@ -348,7 +399,9 @@ impl Progress {
     fn show(&mut self, label: &str, name: &str, elapsed: Duration) {
         let spin = Self::SPINNER[self.frame % Self::SPINNER.len()];
         self.frame += 1;
-        let file = Path::new(name).file_name().map_or(name.into(), |f| f.to_string_lossy());
+        let file = Path::new(name)
+            .file_name()
+            .map_or(name.into(), |f| f.to_string_lossy());
         let secs = elapsed.as_secs_f32();
         match feedback() {
             Feedback::None => return,
@@ -428,7 +481,10 @@ fn substitute(template: &str, args: &[&str]) -> String {
 }
 
 fn quote(s: &str) -> String {
-    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./,:@+=".contains(&b)) {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./,:@+=".contains(&b))
+    {
         return s.to_string();
     }
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -443,10 +499,16 @@ mod tests {
         // since tests have no terminal and run in parallel.
         set_feedback(Feedback::Stderr);
         let seen = feedback();
-        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let job = Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            limits: Limits::PREVIEW,
+        };
         let in_job = crate::job::run(job, feedback);
         // Work started from a job (with_progress's thread) is part of it too.
-        let job = Job { cancel: Arc::new(AtomicBool::new(false)), limits: Limits::PREVIEW };
+        let job = Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            limits: Limits::PREVIEW,
+        };
         let nested = crate::job::run(job, || with_progress("t", "t", |_| feedback()).unwrap());
         set_feedback(Feedback::None);
         assert!(seen == Feedback::Stderr && in_job == Feedback::None && nested == Feedback::None);
@@ -455,9 +517,14 @@ mod tests {
     #[test]
     fn a_canceled_job_stops_waiting_for_work() {
         use crate::job::{Job, Limits};
-        let job = Job { cancel: Arc::new(AtomicBool::new(true)), limits: Limits::PREVIEW };
+        let job = Job {
+            cancel: Arc::new(AtomicBool::new(true)),
+            limits: Limits::PREVIEW,
+        };
         let start = Instant::now();
-        let r = crate::job::run(job, || with_progress("t", "t", |_| std::thread::sleep(Duration::from_secs(3))));
+        let r = crate::job::run(job, || {
+            with_progress("t", "t", |_| std::thread::sleep(Duration::from_secs(3)))
+        });
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert!(start.elapsed() < Duration::from_secs(1));
     }
@@ -466,7 +533,10 @@ mod tests {
     #[test]
     fn a_background_job_stops_or_times_out_its_command() {
         use crate::job::{Job, Limits};
-        let job = |limits| Job { cancel: Arc::new(AtomicBool::new(false)), limits };
+        let job = |limits| Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            limits,
+        };
         // Canceled.
         let j = job(Limits::PREVIEW);
         let flag = j.cancel.clone();
@@ -478,15 +548,25 @@ mod tests {
         let r = crate::job::run(j, || run(shell("sleep 5; echo done"), None, "sleep", "x"));
         t.join().unwrap();
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
 
         // Timed out.
-        let j = job(Limits { preprocess_time: Some(Duration::from_millis(200)), ..Limits::PREVIEW });
+        let j = job(Limits {
+            preprocess_time: Some(Duration::from_millis(200)),
+            ..Limits::PREVIEW
+        });
         let r = crate::job::run(j, || run(shell("sleep 5; echo done"), None, "sleep", "x"));
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
 
         // Output past the limit isn't read, and the command stops.
-        let j = job(Limits { preprocessed: 1000, ..Limits::PREVIEW });
+        let j = job(Limits {
+            preprocessed: 1000,
+            ..Limits::PREVIEW
+        });
         let start = Instant::now();
         let (_, out) = crate::job::run(j, || run(shell("yes"), None, "yes", "x")).unwrap();
         assert_eq!(out.len(), 1000);
@@ -498,10 +578,19 @@ mod tests {
     #[test]
     fn parses_less_syntax() {
         let p = Preprocessor::parse("|/opt/homebrew/bin/lesspipe.sh %s", None).unwrap();
-        assert_eq!((p.kind, p.stdin_too, p.label.as_str()), (Kind::Pipe, false, "lesspipe.sh"));
+        assert_eq!(
+            (p.kind, p.stdin_too, p.label.as_str()),
+            (Kind::Pipe, false, "lesspipe.sh")
+        );
         let p = Preprocessor::parse("||- myfilter %s", Some("x".into())).unwrap();
-        assert_eq!((p.kind, p.stdin_too, p.cmd.as_str()), (Kind::Strict, true, "myfilter %s"));
-        assert!(p.close.is_none(), "LESSCLOSE only applies to the non-pipe form");
+        assert_eq!(
+            (p.kind, p.stdin_too, p.cmd.as_str()),
+            (Kind::Strict, true, "myfilter %s")
+        );
+        assert!(
+            p.close.is_none(),
+            "LESSCLOSE only applies to the non-pipe form"
+        );
         let p = Preprocessor::parse("lessopen.sh %s", Some("lessclose.sh %s %s".into())).unwrap();
         assert_eq!(p.kind, Kind::File);
         assert!(p.close.is_some());
@@ -539,7 +628,11 @@ mod tests {
         let rep = dir.join(format!("lyst-rep-{}.txt", std::process::id()));
         std::fs::write(&rep, "replaced").unwrap();
         // The close hook gets (original, replacement); this one removes the replacement.
-        let p = Preprocessor::parse(&format!("echo {} #%s", rep.display()), Some("rm -f %s.none %s".into())).unwrap();
+        let p = Preprocessor::parse(
+            &format!("echo {} #%s", rep.display()),
+            Some("rm -f %s.none %s".into()),
+        )
+        .unwrap();
         assert_eq!(p.run_file(&f).unwrap().unwrap(), b"replaced");
         assert!(!rep.exists());
         let _ = std::fs::remove_file(&f);

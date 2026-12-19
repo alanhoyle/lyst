@@ -2,10 +2,10 @@
 
 use crate::app::{App, Options, Source};
 use crate::browser::{Action, Browser, Prefs};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-use crossterm::execute;
 use crate::settings::Settings;
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use crossterm::execute;
 use std::io::{self, Write};
 
 pub struct Ui {
@@ -23,13 +23,27 @@ pub struct Ui {
 impl Ui {
     pub fn with_viewer(app: App, prefs: Prefs) -> Self {
         let opts = app.options().clone();
-        Ui { browser: None, viewer: Some(app), opts, prefs, mouse: false, done: false }
+        Ui {
+            browser: None,
+            viewer: Some(app),
+            opts,
+            prefs,
+            mouse: false,
+            done: false,
+        }
     }
 
     pub fn with_browser(mut browser: Browser, opts: Options) -> Self {
         browser.set_options(opts.clone());
         let prefs = browser.prefs();
-        Ui { browser: Some(browser), viewer: None, opts, prefs, mouse: false, done: false }
+        Ui {
+            browser: Some(browser),
+            viewer: None,
+            opts,
+            prefs,
+            mouse: false,
+            done: false,
+        }
     }
 
     pub fn draw(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -108,7 +122,9 @@ impl Ui {
             }
             return handled;
         }
-        let Some(b) = &mut self.browser else { return false };
+        let Some(b) = &mut self.browser else {
+            return false;
+        };
         match b.on_mouse(m) {
             None => false,
             Some(Action::Open) => {
@@ -184,11 +200,18 @@ impl Ui {
     /// Ctrl-S or Alt-C: saves the settings in effect to the settings file.
     fn save_settings(&mut self) {
         let result = match crate::settings::path() {
-            Some(p) => self.settings().save(&p).map(|()| p).map_err(|e| e.to_string()),
+            Some(p) => self
+                .settings()
+                .save(&p)
+                .map(|()| p)
+                .map_err(|e| e.to_string()),
             None => Err("no home directory to keep settings in (set LYST_CONFIG_DIR)".into()),
         };
         let (msg, ok) = match result {
-            Ok(p) => (format!("Settings saved to {}", crate::settings::shown(&p)), true),
+            Ok(p) => (
+                format!("Settings saved to {}", crate::settings::shown(&p)),
+                true,
+            ),
             Err(e) => (format!("Can't save settings: {e}"), false),
         };
         match (&mut self.viewer, &mut self.browser, ok) {
@@ -210,7 +233,9 @@ impl Ui {
         let msg = match (r, self.mouse) {
             (Err(e), _) => format!("Mouse: {e}"),
             (Ok(()), true) => "Mouse on (F9 to turn off and select text)".into(),
-            (Ok(()), false) => "Mouse off: the terminal can select text (F9 to turn back on)".into(),
+            (Ok(()), false) => {
+                "Mouse off: the terminal can select text (F9 to turn back on)".into()
+            }
         };
         match (&mut self.viewer, &mut self.browser) {
             (Some(v), _) => v.flash(msg),
@@ -310,21 +335,44 @@ mod tests {
             sound_view: crate::scope::SoundView::Analyzer,
             octave_bands: Some(3),
         };
-        let mut app = App::new(vec![Source::Stdin], 0, Document::from_bytes("t", b"x\n".to_vec()), opts);
+        let mut app = App::new(
+            vec![Source::Stdin],
+            0,
+            Document::from_bytes("t", b"x\n".to_vec()),
+            opts,
+        );
         app.resize(80, 25);
-        let mut ui = Ui::with_viewer(app, Prefs::new(true).sorted(crate::browser::Sort::Size).previewing(true));
+        let mut ui = Ui::with_viewer(
+            app,
+            Prefs::new(true)
+                .sorted(crate::browser::Sort::Size)
+                .previewing(true),
+        );
         for c in ['w', '#', 'E', 'S', 'R'] {
             ui.on_key(key(c, KeyModifiers::NONE));
         }
         let s = ui.settings();
         assert!(s.wrap && s.numbers && s.regex && !s.highlight && s.classic && s.wide);
-        assert_eq!((s.tabs, s.encoding, s.sort, s.mouse), (4, Encoding::Cp437, crate::browser::Sort::Size, false));
+        assert_eq!(
+            (s.tabs, s.encoding, s.sort, s.mouse),
+            (4, Encoding::Cp437, crate::browser::Sort::Size, false)
+        );
         assert_eq!(
             s.options(),
             [
-                "--wrap", "--numbers", "--regex", "--no-syntax", "--no-mouse", "--classic", "--wide", "--preview",
+                "--wrap",
+                "--numbers",
+                "--regex",
+                "--no-syntax",
+                "--no-mouse",
+                "--classic",
+                "--wide",
+                "--preview",
                 "--tabs=4",
-                "--encoding=cp437", "--sort=size", "--sound-view=analyzer", "--octave-bands=3"
+                "--encoding=cp437",
+                "--sort=size",
+                "--sound-view=analyzer",
+                "--octave-bands=3"
             ]
         );
     }
@@ -357,6 +405,9 @@ mod tests {
         assert!(is_save_key(&key('s', KeyModifiers::CONTROL)));
         assert!(is_save_key(&key('c', KeyModifiers::ALT)));
         assert!(!is_save_key(&key('s', KeyModifiers::NONE)));
-        assert!(!is_save_key(&key('c', KeyModifiers::CONTROL)), "Ctrl-C isn't a save");
+        assert!(
+            !is_save_key(&key('c', KeyModifiers::CONTROL)),
+            "Ctrl-C isn't a save"
+        );
     }
 }

@@ -12,7 +12,9 @@ use std::path::Path;
 const BSD_DEFAULT: &str = "exfxcxdxbxegedabagacad";
 
 /// The kinds of file `LSCOLORS` colors, in its order, by their GNU names.
-const BSD_KINDS: [&str; 11] = ["di", "ln", "so", "pi", "ex", "bd", "cd", "su", "sg", "tw", "ow"];
+const BSD_KINDS: [&str; 11] = [
+    "di", "ln", "so", "pi", "ex", "bd", "cd", "su", "sg", "tw", "ow",
+];
 
 pub struct FileColors(LsColors);
 
@@ -23,7 +25,12 @@ impl FileColors {
     }
 
     fn from_vars(gnu: Option<&str>, bsd: Option<&str>) -> Self {
-        let bsd_ls = cfg!(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"));
+        let bsd_ls = cfg!(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ));
         FileColors(match (gnu, bsd) {
             (Some(g), _) => LsColors::from_string(g),
             (None, Some(b)) => LsColors::from_string(&bsd_to_gnu(b)),
@@ -45,7 +52,9 @@ impl FileColors {
 
     /// The style for directories in general, for `..`.
     pub fn dir(&self, base: Style) -> Option<Style> {
-        self.0.style_for_indicator(lscolors::Indicator::Directory).map(|s| convert(s, base))
+        self.0
+            .style_for_indicator(lscolors::Indicator::Directory)
+            .map(|s| convert(s, base))
     }
 }
 
@@ -54,7 +63,10 @@ impl FileColors {
 /// cyan and light grey; capitals are bold (or bright, as a background);
 /// x is the default.
 fn bsd_to_gnu(bsd: &str) -> String {
-    let full: Vec<u8> = bsd.bytes().chain(BSD_DEFAULT.bytes().skip(bsd.len())).collect();
+    let full: Vec<u8> = bsd
+        .bytes()
+        .chain(BSD_DEFAULT.bytes().skip(bsd.len()))
+        .collect();
     let mut out = String::new();
     for (i, kind) in BSD_KINDS.iter().enumerate() {
         let (fg, bg) = (full[2 * i], full[2 * i + 1]);
@@ -145,8 +157,14 @@ mod tests {
         let gnu = FileColors::from_vars(Some("di=01;34:*.tar=31"), None);
         let d = gnu.path(&dir.join("sub"), BASE).unwrap();
         assert_eq!((d.fg, d.bold), (Color::DarkBlue, true));
-        assert_eq!(gnu.path(&dir.join("a.tar"), BASE).unwrap().fg, Color::DarkRed);
-        assert!(gnu.path(&dir.join("plain"), BASE).is_none(), "plain files keep the base style");
+        assert_eq!(
+            gnu.path(&dir.join("a.tar"), BASE).unwrap().fg,
+            Color::DarkRed
+        );
+        assert!(
+            gnu.path(&dir.join("plain"), BASE).is_none(),
+            "plain files keep the base style"
+        );
 
         // LS_COLORS wins over LSCOLORS, as in GNU ls.
         let both = FileColors::from_vars(Some("di=32"), Some("Gxfxcxdxbxegedabagacad"));
@@ -154,7 +172,10 @@ mod tests {
         let bsd = FileColors::from_vars(None, Some("Gxfxcxdxbxegedabagacad"));
         let d = bsd.dir(BASE).unwrap();
         assert_eq!((d.fg, d.bold), (Color::DarkCyan, true));
-        assert!(bsd.path(&dir.join("a.tar"), BASE).is_none(), "BSD ls doesn't color by extension");
+        assert!(
+            bsd.path(&dir.join("a.tar"), BASE).is_none(),
+            "BSD ls doesn't color by extension"
+        );
 
         #[cfg(unix)]
         {
@@ -164,7 +185,10 @@ mod tests {
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::os::unix::fs::symlink("plain", dir.join("link")).unwrap();
             assert_eq!(bsd.path(&exe, BASE).unwrap().fg, Color::DarkRed);
-            assert_eq!(bsd.path(&dir.join("link"), BASE).unwrap().fg, Color::DarkMagenta);
+            assert_eq!(
+                bsd.path(&dir.join("link"), BASE).unwrap().fg,
+                Color::DarkMagenta
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

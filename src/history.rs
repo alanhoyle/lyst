@@ -13,7 +13,11 @@ fn file() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |k| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")?
     } else {
@@ -23,7 +27,14 @@ fn file() -> Option<PathBuf> {
 }
 
 fn read(file: &Path) -> Vec<PathBuf> {
-    fs::read_to_string(file).map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
+    fs::read_to_string(file)
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn write(file: &Path, dirs: &[PathBuf]) {
@@ -94,11 +105,17 @@ mod tests {
         assert_eq!(read(&f), [a, b], "saved");
         // Another window's visit, made since, is kept.
         write(&f, &[PathBuf::from("/other"), a.into(), b.into()]);
-        assert_eq!(record_in(Some(&f), &[a.into()], b), [b, Path::new("/other"), a]);
+        assert_eq!(
+            record_in(Some(&f), &[a.into()], b),
+            [b, Path::new("/other"), a]
+        );
 
         let many: Vec<PathBuf> = (0..150).map(|i| PathBuf::from(format!("/d{i}"))).collect();
         assert_eq!(record_in(None, &many, a).len(), MAX);
-        assert_eq!(record_in(None, &[], Path::new("/x\ny")), Vec::<PathBuf>::new());
+        assert_eq!(
+            record_in(None, &[], Path::new("/x\ny")),
+            Vec::<PathBuf>::new()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -3,7 +3,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -36,7 +39,10 @@ impl Walk {
             // Release: whoever sees `done` sees every path found.
             s.done.store(true, Release);
         });
-        Walk { root: root.to_path_buf(), shared }
+        Walk {
+            root: root.to_path_buf(),
+            shared,
+        }
     }
 
     pub fn done(&self) -> bool {
@@ -51,7 +57,9 @@ impl Walk {
     /// case), at most `max`, plus how many matched in all.
     pub fn matching(&self, query: &str, max: usize) -> (Vec<String>, usize) {
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let Ok(found) = self.shared.found.lock() else { return (Vec::new(), 0) };
+        let Ok(found) = self.shared.found.lock() else {
+            return (Vec::new(), 0);
+        };
         let mut out = Vec::new();
         let mut n = 0;
         for p in found.iter() {
@@ -81,7 +89,9 @@ fn walk(root: &Path, hidden: bool, s: &Shared) {
         if s.cancel.load(Relaxed) {
             return;
         }
-        let Ok(rd) = fs::read_dir(root.join(&rel)) else { continue };
+        let Ok(rd) = fs::read_dir(root.join(&rel)) else {
+            continue;
+        };
         let mut names: Vec<(String, bool)> = rd
             .flatten()
             .filter_map(|e| {
@@ -103,7 +113,9 @@ fn walk(root: &Path, hidden: bool, s: &Shared) {
         }
         // Publish in batches so the browser's lock is rarely contended.
         if batch.len() >= 256 || queue.is_empty() {
-            let Ok(mut found) = s.found.lock() else { return };
+            let Ok(mut found) = s.found.lock() else {
+                return;
+            };
             let room = LIMIT.saturating_sub(found.len());
             found.extend(batch.drain(..).take(room));
             if found.len() >= LIMIT {
@@ -124,7 +136,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src/deep/er")).unwrap();
         fs::create_dir_all(dir.join(".git")).unwrap();
-        for f in ["README.md", "src/main.rs", "src/deep/er/Notes.md", ".git/config"] {
+        for f in [
+            "README.md",
+            "src/main.rs",
+            "src/deep/er/Notes.md",
+            ".git/config",
+        ] {
             fs::write(dir.join(f), "").unwrap();
         }
         let w = Walk::start(&dir, false);
@@ -136,9 +153,16 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         let p = |s: &str| s.replace('/', &sep.to_string());
         assert_eq!(w.count(), 6, "3 files, 3 directories, nothing hidden");
-        assert_eq!(w.matching("md", 10), (vec!["README.md".to_string(), p("src/deep/er/Notes.md")], 2));
+        assert_eq!(
+            w.matching("md", 10),
+            (vec!["README.md".to_string(), p("src/deep/er/Notes.md")], 2)
+        );
         assert_eq!(w.matching("SRC notes", 10).0, [p("src/deep/er/Notes.md")]);
-        assert_eq!(w.matching("deep", 1), (vec![format!("{}/", p("src/deep"))], 3), "capped, with the full count");
+        assert_eq!(
+            w.matching("deep", 1),
+            (vec![format!("{}/", p("src/deep"))], 3),
+            "capped, with the full count"
+        );
         assert_eq!(w.matching("", 100).1, 6);
 
         let all = Walk::start(&dir, true);

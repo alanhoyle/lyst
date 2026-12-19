@@ -81,7 +81,14 @@ struct Levels {
 
 impl Levels {
     fn new() -> Levels {
-        Levels { blocks: Vec::new(), size: FIRST_BLOCK, frames: 0, expected: None, rate: None, part: (0, 0.0, Vec::new()) }
+        Levels {
+            blocks: Vec::new(),
+            size: FIRST_BLOCK,
+            frames: 0,
+            expected: None,
+            rate: None,
+            part: (0, 0.0, Vec::new()),
+        }
     }
 
     /// Adds sound, its `channels` interleaved.
@@ -111,7 +118,10 @@ impl Levels {
             return;
         }
         let loudest = sums.iter().copied().fold(0.0, f64::max);
-        self.blocks.push(Block { peak: *peak, square: (loudest / *n as f64) as f32 });
+        self.blocks.push(Block {
+            peak: *peak,
+            square: (loudest / *n as f64) as f32,
+        });
         (*n, *peak) = (0, 0.0);
         sums.fill(0.0);
         if self.blocks.len() == MAX_BLOCKS {
@@ -218,12 +228,18 @@ impl Waveform {
             .spawn(move || {
                 // Whatever was decoded before an error is still shown; a
                 // sound that can't be decoded at all has no waveform.
-                let _ = crate::data::contained(|| decode(&from, ext, &s).map_err(|e| io::Error::other(e.to_string())));
+                let _ = crate::data::contained(|| {
+                    decode(&from, ext, &s).map_err(|e| io::Error::other(e.to_string()))
+                });
                 s.levels().end_block();
                 s.done.store(true, Relaxed);
             })
             .ok()?;
-        Some(Waveform { shared, origin, shown: (Instant::now(), false) })
+        Some(Waveform {
+            shared,
+            origin,
+            shown: (Instant::now(), false),
+        })
     }
 
     /// The sound file itself.
@@ -235,7 +251,10 @@ impl Waveform {
     /// doesn't say.
     pub fn duration(&self) -> Duration {
         let levels = self.shared.levels();
-        let rate = levels.rate.filter(|&r| r > 0).map_or(f64::INFINITY, f64::from);
+        let rate = levels
+            .rate
+            .filter(|&r| r > 0)
+            .map_or(f64::INFINITY, f64::from);
         Duration::from_secs_f64(self.shared.total(&levels) as f64 / rate)
     }
 
@@ -268,7 +287,12 @@ impl Waveform {
     /// level, mirrored about the middle, red where it reaches full scale.
     /// What isn't decoded yet is left out. A line down column `playhead`
     /// marks where it's playing.
-    pub fn picture(&self, cols: usize, rows: usize, playhead: Option<usize>) -> Vec<Vec<(Pixel, Pixel)>> {
+    pub fn picture(
+        &self,
+        cols: usize,
+        rows: usize,
+        playhead: Option<usize>,
+    ) -> Vec<Vec<(Pixel, Pixel)>> {
         let levels = self.shared.levels();
         let mut picture = draw(&levels, cols, rows, self.shared.total(&levels));
         if let Some(x) = playhead {
@@ -287,7 +311,11 @@ fn draw(levels: &Levels, cols: usize, rows: usize, total: u64) -> Vec<Vec<(Pixel
             // Each half is `rows` pixels high. Silence is a thin line.
             let height = |level: f32| (level.min(1.0) * rows as f32).round() as usize;
             let peak = height(b.peak).max(1);
-            Some((peak, height(b.square.sqrt()).min(peak), b.peak >= FULL_SCALE))
+            Some((
+                peak,
+                height(b.square.sqrt()).min(peak),
+                b.peak >= FULL_SCALE,
+            ))
         })
         .collect();
     // The pixel `d` away from the middle, above or below it.
@@ -301,24 +329,43 @@ fn draw(levels: &Levels, cols: usize, rows: usize, total: u64) -> Vec<Vec<(Pixel
         }
     };
     let away = |y: usize| if y < rows { rows - 1 - y } else { y - rows };
-    (0..rows).map(|r| (0..cols).map(|x| (pixel(x, away(2 * r)), pixel(x, away(2 * r + 1)))).collect()).collect()
+    (0..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|x| (pixel(x, away(2 * r)), pixel(x, away(2 * r + 1))))
+                .collect()
+        })
+        .collect()
 }
 
 /// Decodes the sound into `shared`, until its end, an error or a cancel.
 fn decode(origin: &Origin, ext: &str, shared: &Arc<Shared>) -> Result<(), Error> {
-    let source = Source { inner: Reader::new(origin)?, pos: 0, shared: shared.clone() };
+    let source = Source {
+        inner: Reader::new(origin)?,
+        pos: 0,
+        shared: shared.clone(),
+    };
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
-    let probed = symphonia::default::get_probe().format(&hint, stream, &Default::default(), &Default::default())?;
+    let probed = symphonia::default::get_probe().format(
+        &hint,
+        stream,
+        &Default::default(),
+        &Default::default(),
+    )?;
     let mut format = probed.format;
-    let track = format.default_track().ok_or(Error::Unsupported("no sound track"))?;
+    let track = format
+        .default_track()
+        .ok_or(Error::Unsupported("no sound track"))?;
     let id = track.id;
     {
         let mut levels = shared.levels();
-        (levels.expected, levels.rate) = (track.codec_params.n_frames, track.codec_params.sample_rate);
+        (levels.expected, levels.rate) =
+            (track.codec_params.n_frames, track.codec_params.sample_rate);
     }
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &Default::default())?;
+    let mut decoder =
+        symphonia::default::get_codecs().make(&track.codec_params, &Default::default())?;
     let mut buffer: Option<SampleBuffer<f32>> = None;
     while !shared.cancel.load(Relaxed) {
         // The end of the file is an error too.
@@ -362,13 +409,19 @@ impl Reader {
 
 impl Read for Reader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.get_mut().unwrap_or_else(PoisonError::into_inner).read(buf)
+        self.0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read(buf)
     }
 }
 
 impl Seek for Reader {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.0.get_mut().unwrap_or_else(PoisonError::into_inner).seek(to)
+        self.0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .seek(to)
     }
 }
 
@@ -442,11 +495,18 @@ mod tests {
     }
 
     fn sine(n: usize, level: f64) -> Vec<i16> {
-        (0..n).map(|i| ((i as f64 * 0.345).sin() * level * 32767.0) as i16).collect()
+        (0..n)
+            .map(|i| ((i as f64 * 0.345).sin() * level * 32767.0) as i16)
+            .collect()
     }
 
     fn sample(name: &str) -> Vec<u8> {
-        std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(name)).unwrap()
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("samples")
+                .join(name),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -461,7 +521,10 @@ mod tests {
         assert_eq!((levels.frames, levels.expected), (12000, Some(12000)));
         let column = |x| levels.column(x, 12, 12000).unwrap();
         let tone = column(1);
-        assert!((tone.peak - 0.5).abs() < 0.01 && (tone.square.sqrt() - 0.3536).abs() < 0.01, "{tone:?}");
+        assert!(
+            (tone.peak - 0.5).abs() < 0.01 && (tone.square.sqrt() - 0.3536).abs() < 0.01,
+            "{tone:?}"
+        );
         assert_eq!(column(5), Block::default());
         assert!(column(10).peak >= FULL_SCALE && column(10).square > 0.99);
         drop(levels);
@@ -474,28 +537,45 @@ mod tests {
         let pixels = |x: usize| -> Vec<Pixel> { p.iter().flat_map(|r| [r[x].0, r[x].1]).collect() };
         let tone = pixels(1);
         assert_eq!(tone.iter().filter(|p| p.is_some()).count(), 8);
-        assert_eq!((tone[3], tone[4], tone[7], tone[8], tone[12]), (None, Some(PEAK), Some(RMS), Some(RMS), None));
+        assert_eq!(
+            (tone[3], tone[4], tone[7], tone[8], tone[12]),
+            (None, Some(PEAK), Some(RMS), Some(RMS), None)
+        );
         let silence = pixels(5);
         assert_eq!(silence.iter().filter(|p| p.is_some()).count(), 2);
         assert_eq!((silence[7], silence[8]), (Some(PEAK), Some(PEAK)));
         let square = pixels(10);
-        assert_eq!((square[0], square[1], square[15]), (Some(CLIPPED), Some(RMS), Some(CLIPPED)));
+        assert_eq!(
+            (square[0], square[1], square[15]),
+            (Some(CLIPPED), Some(RMS), Some(CLIPPED))
+        );
         // The playhead runs from top to bottom, and only there.
         let q = w.picture(12, 8, Some(5));
         assert!(q.iter().all(|r| r[5] == (Some(PLAYHEAD), Some(PLAYHEAD))));
-        assert!(q.iter().zip(&p).all(|(a, b)| a[..5] == b[..5] && a[6..] == b[6..]));
+        assert!(
+            q.iter()
+                .zip(&p)
+                .all(|(a, b)| a[..5] == b[..5] && a[6..] == b[6..])
+        );
     }
 
     #[test]
     fn stereo_shows_the_louder_channel() {
         let quiet = sine(4000, 0.1);
         let loud = sine(4000, 0.8);
-        let both: Vec<i16> = quiet.iter().zip(&loud).flat_map(|(&a, &b)| [a, b]).collect();
+        let both: Vec<i16> = quiet
+            .iter()
+            .zip(&loud)
+            .flat_map(|(&a, &b)| [a, b])
+            .collect();
         let w = waveform(wav(&both, 2));
         let levels = w.shared.levels();
         assert_eq!(levels.frames, 4000);
         let b = merge(&levels.blocks);
-        assert!((b.peak - 0.8).abs() < 0.01 && (b.square.sqrt() - 0.5657).abs() < 0.01, "{b:?}");
+        assert!(
+            (b.peak - 0.8).abs() < 0.01 && (b.square.sqrt() - 0.5657).abs() < 0.01,
+            "{b:?}"
+        );
     }
 
     #[test]
@@ -519,10 +599,20 @@ mod tests {
         l.add(&[0.5; 1600], 1);
         // Half of it so far.
         let p = draw(&l, 20, 4, 3200);
-        let filled: Vec<bool> = (0..20).map(|x| p.iter().any(|r| r[x] != (None, None))).collect();
-        assert!(filled[..10].iter().all(|&f| f) && !filled[10..].iter().any(|&f| f), "{filled:?}");
+        let filled: Vec<bool> = (0..20)
+            .map(|x| p.iter().any(|r| r[x] != (None, None)))
+            .collect();
+        assert!(
+            filled[..10].iter().all(|&f| f) && !filled[10..].iter().any(|&f| f),
+            "{filled:?}"
+        );
         // Nothing yet, and a sound with nothing in it.
-        assert!(draw(&Levels::new(), 20, 4, 0).iter().flatten().all(|&c| c == (None, None)));
+        assert!(
+            draw(&Levels::new(), 20, 4, 0)
+                .iter()
+                .flatten()
+                .all(|&c| c == (None, None))
+        );
     }
 
     #[test]

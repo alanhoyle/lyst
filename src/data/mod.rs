@@ -128,7 +128,10 @@ pub fn might_be(head: &[u8]) -> bool {
 fn zip_kind(origin: &Origin) -> Option<Kind> {
     let mut zip = zip::ZipArchive::new(origin.reader().ok()?).ok()?;
     // Some writers use Windows separators in part names.
-    let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.replace('\\', "/"))).collect();
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.replace('\\', "/")))
+        .collect();
     if names.iter().any(|n| n == "xl/workbook.xml") {
         return Some(Kind::Book(Book::Xlsx));
     }
@@ -141,7 +144,11 @@ fn zip_kind(origin: &Origin) -> Option<Kind> {
         if types.contains("ms-excel.sheet.binary.macroEnabled.main") {
             return Some(Kind::Book(Book::Xlsb));
         }
-        let main = ["spreadsheetml.sheet.main+xml", "spreadsheetml.template.main+xml", "ms-excel.sheet.macroEnabled.main+xml"];
+        let main = [
+            "spreadsheetml.sheet.main+xml",
+            "spreadsheetml.template.main+xml",
+            "ms-excel.sheet.macroEnabled.main+xml",
+        ];
         if main.iter().any(|m| types.contains(m)) {
             return Some(Kind::Book(Book::Xlsx));
         }
@@ -184,7 +191,12 @@ pub fn open(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Content
 }
 
 fn open_part(index: &Index, e: &Entry, cancel: &AtomicBool) -> io::Result<Contents> {
-    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("{} isn't in the file", e.name));
+    let missing = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} isn't in the file", e.name),
+        )
+    };
     match (&index.parts, index.kind) {
         (Parts::Sheets(sheets), _) => match sheets.get(e.seq) {
             Some(Ok(t)) => Ok(Contents::Table(t.clone())),
@@ -216,7 +228,11 @@ pub(crate) fn contained<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let was = CONTAINED.with(|c| c.replace(true));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     CONTAINED.with(|c| c.set(was));
-    r.unwrap_or_else(|_| Err(invalid("lyst couldn't read it (its reader failed on this file)")))
+    r.unwrap_or_else(|_| {
+        Err(invalid(
+            "lyst couldn't read it (its reader failed on this file)",
+        ))
+    })
 }
 
 pub(crate) use crate::archive::canceled;
@@ -241,7 +257,12 @@ pub(crate) struct Builder {
 
 impl Builder {
     pub fn new<S: AsRef<str>>(header: impl IntoIterator<Item = S>) -> Builder {
-        let mut b = Builder { text: Vec::new(), rows: 0, cols: 0, cut: false };
+        let mut b = Builder {
+            text: Vec::new(),
+            rows: 0,
+            cols: 0,
+            cut: false,
+        };
         b.line(header);
         b.rows = 0;
         b
@@ -274,13 +295,28 @@ impl Builder {
     /// The table, described as `what` with its size added.
     pub fn finish(self, label: &'static str, what: &str) -> Table {
         let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-        let mut about = format!("{what}: {} × {}", plural(self.rows, "row"), plural(self.cols, "column"));
+        let mut about = format!(
+            "{what}: {} × {}",
+            plural(self.rows, "row"),
+            plural(self.cols, "column")
+        );
         let mut note = None;
         if self.cut {
             about += &format!(" (only the first {} are shown)", plural(self.rows, "row"));
-            note = Some(format!("Showing the first {}; the rest is too large to show", plural(self.rows, "row")));
+            note = Some(format!(
+                "Showing the first {}; the rest is too large to show",
+                plural(self.rows, "row")
+            ));
         }
-        Table { text: self.text.into(), label, about, rows: self.rows, cols: self.cols, format: None, note }
+        Table {
+            text: self.text.into(),
+            label,
+            about,
+            rows: self.rows,
+            cols: self.cols,
+            format: None,
+            note,
+        }
     }
 }
 
@@ -294,7 +330,12 @@ pub(crate) struct Listing {
 
 impl Listing {
     pub fn new(summary: String, header: &'static str) -> Listing {
-        Listing { summary, header, text: Vec::new(), entries: Vec::new() }
+        Listing {
+            summary,
+            header,
+            text: Vec::new(),
+            entries: Vec::new(),
+        }
     }
 
     /// A row naming a part; its name is the last field.
@@ -316,7 +357,13 @@ impl Listing {
     pub fn finish(self, kind: Kind, origin: &Origin, parts: Parts) -> Contents {
         let mut text = format!("# {}\n{}\n", self.summary, self.header).into_bytes();
         text.extend_from_slice(&self.text);
-        let index = Index { kind: archive::Kind::Data(kind), origin: origin.clone(), entries: self.entries, first_row: 2, parts };
+        let index = Index {
+            kind: archive::Kind::Data(kind),
+            origin: origin.clone(),
+            entries: self.entries,
+            first_row: 2,
+            parts,
+        };
         Contents::Listing(text, index)
     }
 }
@@ -343,7 +390,11 @@ pub(crate) fn number(x: f64) -> String {
     }
     let rounded: f64 = format!("{x:.14e}").parse().unwrap_or(x);
     let a = rounded.abs();
-    if a != 0.0 && !(1e-5..1e16).contains(&a) { format!("{rounded:e}") } else { format!("{rounded}") }
+    if a != 0.0 && !(1e-5..1e16).contains(&a) {
+        format!("{rounded:e}")
+    } else {
+        format!("{rounded}")
+    }
 }
 
 #[cfg(test)]
@@ -373,4 +424,3 @@ mod tests {
         assert_eq!(t.about, "test: 2 rows × 2 columns");
     }
 }
-

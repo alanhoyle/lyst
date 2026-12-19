@@ -5,7 +5,9 @@ use crossterm::style::Color;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use syntect::highlighting::{FontStyle, HighlightIterator, HighlightState, Highlighter, Theme, ThemeSet};
+use syntect::highlighting::{
+    FontStyle, HighlightIterator, HighlightState, Highlighter, Theme, ThemeSet,
+};
 use syntect::parsing::{ParseState, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet};
 use two_face::theme::EmbeddedLazyThemeSet;
 
@@ -26,7 +28,11 @@ const MAX_CHECKPOINTS: usize = 4096;
 /// Where user additions live: `$LYST_CONFIG_DIR`, else `$XDG_CONFIG_HOME/lyst`,
 /// else `~/.config/lyst`. Syntaxes go in `syntaxes/`, themes in `themes/`.
 pub fn config_dir() -> Option<PathBuf> {
-    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let var = |k| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     var("LYST_CONFIG_DIR")
         .or_else(|| var("XDG_CONFIG_HOME").map(|d| d.join("lyst")))
         .or_else(|| crate::paths::home().map(|h| h.join(".config").join("lyst")))
@@ -41,7 +47,10 @@ struct UserThemes {
 
 impl UserThemes {
     fn load(dir: Option<&Path>) -> Self {
-        let mut out = UserThemes { themes: Vec::new(), errors: Vec::new() };
+        let mut out = UserThemes {
+            themes: Vec::new(),
+            errors: Vec::new(),
+        };
         let Some(dir) = dir else { return out };
         // Themes may sit in themes/ or next to the syntaxes that use them.
         let files = files_with_ext(&dir.join("themes"), "tmTheme")
@@ -58,7 +67,10 @@ impl UserThemes {
     }
 
     fn find(&self, name: &str) -> Option<&'static Theme> {
-        self.themes.iter().find(|(n, ..)| n.eq_ignore_ascii_case(name)).map(|t| t.2)
+        self.themes
+            .iter()
+            .find(|(n, ..)| n.eq_ignore_ascii_case(name))
+            .map(|t| t.2)
     }
 }
 
@@ -80,8 +92,15 @@ struct Assets {
 impl Assets {
     fn load(dir: Option<&Path>, themes: &UserThemes) -> Self {
         let base = two_face::syntax::extra_newlines();
-        let files = dir.map(|d| files_with_ext(&d.join("syntaxes"), "sublime-syntax")).unwrap_or_default();
-        let mut a = Assets { syntaxes: SyntaxSet::new(), syntax_themes: HashMap::new(), user_syntaxes: Vec::new(), errors: Vec::new() };
+        let files = dir
+            .map(|d| files_with_ext(&d.join("syntaxes"), "sublime-syntax"))
+            .unwrap_or_default();
+        let mut a = Assets {
+            syntaxes: SyntaxSet::new(),
+            syntax_themes: HashMap::new(),
+            user_syntaxes: Vec::new(),
+            errors: Vec::new(),
+        };
         if files.is_empty() {
             a.syntaxes = base;
             return a;
@@ -92,7 +111,10 @@ impl Assets {
         for path in files {
             let def = std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|text| SyntaxDefinition::load_from_str(&text, true, Some(&stem(&path))).map_err(|e| e.to_string()));
+                .and_then(|text| {
+                    SyntaxDefinition::load_from_str(&text, true, Some(&stem(&path)))
+                        .map_err(|e| e.to_string())
+                });
             match def {
                 Ok(mut def) => {
                     // Some syntaxes (biosyntax among them) write extensions as ".fa".
@@ -116,7 +138,9 @@ impl Assets {
                 Some(t) => {
                     a.syntax_themes.insert(syntax, t);
                 }
-                None => a.errors.push(format!("{syntax}: color scheme '{scheme}' not found")),
+                None => a
+                    .errors
+                    .push(format!("{syntax}: color scheme '{scheme}' not found")),
             }
         }
         a
@@ -150,13 +174,17 @@ fn color_scheme(settings: &Path) -> Option<String> {
 }
 
 fn stem(p: &Path) -> String {
-    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Files under `dir` (recursively) with extension `ext`, sorted.
 fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     fn walk(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() && depth < 8 {
@@ -179,9 +207,16 @@ pub fn preload() {
 
 /// Every theme: its name, the file it came from (user themes), and the theme.
 fn all_themes() -> Vec<(String, Option<&'static Path>, &'static Theme)> {
-    let mut all: Vec<_> =
-        EmbeddedLazyThemeSet::theme_names().iter().map(|&t| (t.as_name().to_string(), None, themes().get(t))).collect();
-    all.extend(user_themes().themes.iter().map(|(n, p, t)| (n.clone(), Some(p.as_path()), *t)));
+    let mut all: Vec<_> = EmbeddedLazyThemeSet::theme_names()
+        .iter()
+        .map(|&t| (t.as_name().to_string(), None, themes().get(t)))
+        .collect();
+    all.extend(
+        user_themes()
+            .themes
+            .iter()
+            .map(|(n, p, t)| (n.clone(), Some(p.as_path()), *t)),
+    );
     all
 }
 
@@ -191,7 +226,10 @@ const DEFAULT_THEME: &str = "ansi";
 /// The theme called `name`: a user theme, else a built-in one.
 fn find_theme(name: &str) -> Option<&'static Theme> {
     let embedded = || {
-        let t = EmbeddedLazyThemeSet::theme_names().iter().copied().find(|t| t.as_name() == name)?;
+        let t = EmbeddedLazyThemeSet::theme_names()
+            .iter()
+            .copied()
+            .find(|t| t.as_name() == name)?;
         Some(themes().get(t))
     };
     user_themes().find(name).or_else(embedded)
@@ -212,7 +250,11 @@ pub fn theme_choices(truecolor: bool) -> Vec<ThemeChoice> {
     all_themes()
         .into_iter()
         .map(|(name, path, theme)| ThemeChoice {
-            sample: if path.is_none() { sample_spans(theme, truecolor) } else { Vec::new() },
+            sample: if path.is_none() {
+                sample_spans(theme, truecolor)
+            } else {
+                Vec::new()
+            },
             path: path.map(Path::to_path_buf),
             name,
         })
@@ -232,7 +274,9 @@ fn sample_spans(theme: &'static Theme, truecolor: bool) -> Vec<Span> {
         truecolor,
     };
     let doc = Document::from_bytes("sample.rs", SAMPLE.as_bytes().to_vec());
-    DocHighlighter::detect(&doc, &cfg).map(|mut h| h.spans(&doc, 0)).unwrap_or_default()
+    DocHighlighter::detect(&doc, &cfg)
+        .map(|mut h| h.spans(&doc, 0))
+        .unwrap_or_default()
 }
 
 fn truecolor_terminal() -> bool {
@@ -245,7 +289,11 @@ fn truecolor_terminal() -> bool {
 /// own syntaxes, so they get their file instead.
 pub fn list_themes(color: bool, width: usize) -> String {
     let all = all_themes();
-    let name_width = all.iter().map(|(n, ..)| n.chars().count()).max().unwrap_or(0);
+    let name_width = all
+        .iter()
+        .map(|(n, ..)| n.chars().count())
+        .max()
+        .unwrap_or(0);
     let room = width.saturating_sub(name_width + 2);
     let mut out = String::new();
     for (name, path, theme) in all {
@@ -276,8 +324,16 @@ fn sample(theme: &'static Theme, max: usize) -> String {
         if sp.start >= end {
             break;
         }
-        let mut style = ContentStyle { foreground_color: sp.fg, background_color: sp.bg, ..Default::default() };
-        for (on, a) in [(sp.bold, Attribute::Bold), (sp.italic, Attribute::Italic), (sp.underline, Attribute::Underlined)] {
+        let mut style = ContentStyle {
+            foreground_color: sp.fg,
+            background_color: sp.bg,
+            ..Default::default()
+        };
+        for (on, a) in [
+            (sp.bold, Attribute::Bold),
+            (sp.italic, Attribute::Italic),
+            (sp.underline, Attribute::Underlined),
+        ] {
             if on {
                 style.attributes.set(a);
             }
@@ -296,7 +352,11 @@ pub fn describe_syntaxes() -> String {
     for s in all {
         let user = a.user_syntaxes.iter().find(|(n, _)| *n == s.name);
         let mark = if user.is_some() { "*" } else { " " };
-        out.push_str(&format!("{mark} {:<28} {}\n", s.name, s.file_extensions.join(", ")));
+        out.push_str(&format!(
+            "{mark} {:<28} {}\n",
+            s.name,
+            s.file_extensions.join(", ")
+        ));
     }
     match config_dir() {
         Some(d) => out.push_str(&format!(
@@ -342,8 +402,14 @@ impl HlConfig {
     /// These settings with highlighting on, in the theme called `name`, as if
     /// it had been chosen with --theme.
     pub fn with_theme(&self, name: &str) -> Result<Self, String> {
-        let theme = find_theme(name).ok_or_else(|| format!("unknown theme '{name}' (see --list-themes)"))?;
-        Ok(HlConfig { enabled: true, theme, theme_name: Some(name.to_string()), ..self.clone() })
+        let theme = find_theme(name)
+            .ok_or_else(|| format!("unknown theme '{name}' (see --list-themes)"))?;
+        Ok(HlConfig {
+            enabled: true,
+            theme,
+            theme_name: Some(name.to_string()),
+            ..self.clone()
+        })
     }
 
     pub fn new(enabled: bool, theme: Option<&str>, syntax: Option<&str>) -> Result<Self, String> {
@@ -355,13 +421,24 @@ impl HlConfig {
             Some(s) => Some(
                 syntaxes()
                     .find_syntax_by_token(s)
-                    .or_else(|| syntaxes().syntaxes().iter().find(|x| x.name.eq_ignore_ascii_case(s)))
+                    .or_else(|| {
+                        syntaxes()
+                            .syntaxes()
+                            .iter()
+                            .find(|x| x.name.eq_ignore_ascii_case(s))
+                    })
                     .ok_or_else(|| format!("unknown syntax '{s}' (see --list-syntaxes)"))?,
             ),
             None => None,
         };
         let truecolor = truecolor_terminal();
-        Ok(HlConfig { enabled, theme: theme_ref, theme_name: theme.map(String::from), force, truecolor })
+        Ok(HlConfig {
+            enabled,
+            theme: theme_ref,
+            theme_name: theme.map(String::from),
+            force,
+            truecolor,
+        })
     }
 }
 
@@ -417,12 +494,22 @@ impl DocHighlighter {
                 }
             }
             let ext = Path::new(name).extension().and_then(|e| e.to_str());
-            ss.find_syntax_by_extension(name).or_else(|| ss.find_syntax_by_extension(ext?))
+            ss.find_syntax_by_extension(name)
+                .or_else(|| ss.find_syntax_by_extension(ext?))
         };
-        let by_first_line = || ss.find_syntax_by_first_line(std::str::from_utf8(&doc.line(0).1).ok()?);
+        let by_first_line =
+            || ss.find_syntax_by_first_line(std::str::from_utf8(&doc.line(0).1).ok()?);
         // Laid out by lyst, so known to be JSON or XML, named so or not (standard input).
-        let reformatted = || ss.find_syntax_by_extension(&doc.reformatted.as_ref()?.kind.label().to_ascii_lowercase());
-        let syntax = cfg.force.or_else(by_name).or_else(reformatted).or_else(by_first_line)?;
+        let reformatted = || {
+            ss.find_syntax_by_extension(
+                &doc.reformatted.as_ref()?.kind.label().to_ascii_lowercase(),
+            )
+        };
+        let syntax = cfg
+            .force
+            .or_else(by_name)
+            .or_else(reformatted)
+            .or_else(by_first_line)?;
         if syntax.name == "Plain Text" {
             return None;
         }
@@ -463,7 +550,10 @@ impl DocHighlighter {
 
     fn fresh(&self) -> State {
         let hl = Highlighter::new(self.theme);
-        (ParseState::new(self.syntax), HighlightState::new(&hl, ScopeStack::new()))
+        (
+            ParseState::new(self.syntax),
+            HighlightState::new(&hl, ScopeStack::new()),
+        )
     }
 
     pub fn spans(&mut self, doc: &Document, line: usize) -> Vec<Span> {
@@ -471,7 +561,11 @@ impl DocHighlighter {
         if !self.chunks.contains_key(&chunk) {
             self.compute(doc, chunk);
         }
-        self.chunks.get(&chunk).and_then(|c| c.get(line % STRIDE)).cloned().unwrap_or_default()
+        self.chunks
+            .get(&chunk)
+            .and_then(|c| c.get(line % STRIDE))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn compute(&mut self, doc: &Document, chunk: usize) {
@@ -481,9 +575,12 @@ impl DocHighlighter {
         if self.checkpoints.len() >= MAX_CHECKPOINTS {
             // Keep the start of the file and the half nearest this chunk.
             let near = MAX_CHECKPOINTS / 4;
-            self.checkpoints.retain(|&c, _| c == 0 || c.abs_diff(chunk) <= near);
+            self.checkpoints
+                .retain(|&c, _| c == 0 || c.abs_diff(chunk) <= near);
         }
-        let start = (chunk.saturating_sub(MAX_CATCHUP)..=chunk).rev().find(|c| self.checkpoints.contains_key(c));
+        let start = (chunk.saturating_sub(MAX_CATCHUP)..=chunk)
+            .rev()
+            .find(|c| self.checkpoints.contains_key(c));
         let (mut c, (mut ps, mut hs)) = match start {
             Some(c) => (c, self.checkpoints[&c].clone()),
             None => (chunk, self.fresh()),
@@ -491,14 +588,22 @@ impl DocHighlighter {
         let hl = Highlighter::new(self.theme);
         while c <= chunk {
             let lines = c * STRIDE..((c + 1) * STRIDE).min(doc.line_count());
-            let spans: Vec<Vec<Span>> = lines.map(|l| self.line(&mut ps, &mut hs, &hl, &doc.line(l).1)).collect();
+            let spans: Vec<Vec<Span>> = lines
+                .map(|l| self.line(&mut ps, &mut hs, &hl, &doc.line(l).1))
+                .collect();
             self.chunks.insert(c, spans);
             self.checkpoints.insert(c + 1, (ps.clone(), hs.clone()));
             c += 1;
         }
     }
 
-    fn line(&self, ps: &mut ParseState, hs: &mut HighlightState, hl: &Highlighter, bytes: &[u8]) -> Vec<Span> {
+    fn line(
+        &self,
+        ps: &mut ParseState,
+        hs: &mut HighlightState,
+        hl: &Highlighter,
+        bytes: &[u8],
+    ) -> Vec<Span> {
         if bytes.len() > MAX_LINE {
             return Vec::new();
         }
@@ -512,8 +617,16 @@ impl DocHighlighter {
         // Text the theme doesn't single out keeps the terminal's own colors, so
         // dark-background themes stay readable on light terminals. (These are
         // syntect's fallbacks when a theme sets no defaults.)
-        let default_fg = self.theme.settings.foreground.unwrap_or(syntect::highlighting::Color::BLACK);
-        let default_bg = self.theme.settings.background.unwrap_or(syntect::highlighting::Color::WHITE);
+        let default_fg = self
+            .theme
+            .settings
+            .foreground
+            .unwrap_or(syntect::highlighting::Color::BLACK);
+        let default_bg = self
+            .theme
+            .settings
+            .background
+            .unwrap_or(syntect::highlighting::Color::WHITE);
         let mut spans = Vec::new();
         let mut pos = 0;
         for (style, piece) in HighlightIterator::new(hs, &ops, &text, hl) {
@@ -524,8 +637,12 @@ impl DocHighlighter {
                     spans.push(Span {
                         start: pos,
                         end,
-                        fg: (style.foreground != default_fg).then(|| self.color(style.foreground)).flatten(),
-                        bg: (style.background != default_bg).then(|| self.color(style.background)).flatten(),
+                        fg: (style.foreground != default_fg)
+                            .then(|| self.color(style.foreground))
+                            .flatten(),
+                        bg: (style.background != default_bg)
+                            .then(|| self.color(style.background))
+                            .flatten(),
                         bold: style.font_style.contains(FontStyle::BOLD),
                         italic: style.font_style.contains(FontStyle::ITALIC),
                         underline: style.font_style.contains(FontStyle::UNDERLINE),
@@ -543,7 +660,11 @@ impl DocHighlighter {
         match c.a {
             0 => Some(Color::AnsiValue(c.r)),
             1 => None,
-            _ if self.truecolor => Some(Color::Rgb { r: c.r, g: c.g, b: c.b }),
+            _ if self.truecolor => Some(Color::Rgb {
+                r: c.r,
+                g: c.g,
+                b: c.b,
+            }),
             _ => Some(Color::AnsiValue(rgb_to_256(c.r, c.g, c.b))),
         }
     }
@@ -558,7 +679,15 @@ fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
             _ => 232 + ((r as u16 - 8) * 24 / 241) as u8,
         };
     }
-    let q = |v: u8| if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 };
+    let q = |v: u8| {
+        if v < 48 {
+            0
+        } else if v < 115 {
+            1
+        } else {
+            (v - 35) / 40
+        }
+    };
     16 + 36 * q(r) + 6 * q(g) + q(b)
 }
 
@@ -576,8 +705,16 @@ mod tests {
         assert!(plain.lines().any(|l| l == "ansi"), "{plain}");
         assert!(!plain.contains('\x1b') && !plain.contains("fn hi"));
         let colored = list_themes(true, 200);
-        let strip = |l: &str| regex::Regex::new("\x1b\\[[0-9;]*m").unwrap().replace_all(l, "").into_owned();
-        let line = colored.lines().find(|l| l.starts_with("Monokai Extended ")).unwrap();
+        let strip = |l: &str| {
+            regex::Regex::new("\x1b\\[[0-9;]*m")
+                .unwrap()
+                .replace_all(l, "")
+                .into_owned()
+        };
+        let line = colored
+            .lines()
+            .find(|l| l.starts_with("Monokai Extended "))
+            .unwrap();
         assert!(line.contains('\x1b'), "{line:?}");
         assert!(strip(line).ends_with(SAMPLE), "{line:?}");
         assert_eq!(colored.lines().count(), plain.lines().count());
@@ -586,7 +723,10 @@ mod tests {
         let cut = list_themes(true, names + 2 + 12);
         // (User themes from the config directory end in their path instead.)
         let samples = cut.lines().filter(|l| l.contains('\x1b'));
-        assert!(samples.map(strip).all(|l| l.len() <= names + 2 + 12), "{cut}");
+        assert!(
+            samples.map(strip).all(|l| l.len() <= names + 2 + 12),
+            "{cut}"
+        );
         assert_eq!(list_themes(true, names + 5), plain);
     }
 
@@ -595,10 +735,14 @@ mod tests {
         let d = Document::from_bytes("x/main.rs", b"fn main() {}\n".to_vec());
         assert_eq!(DocHighlighter::detect(&d, &cfg()).unwrap().name(), "Rust");
         let d = Document::from_bytes("Makefile", b"all:\n".to_vec());
-        assert_eq!(DocHighlighter::detect(&d, &cfg()).unwrap().name(), "Makefile");
+        assert_eq!(
+            DocHighlighter::detect(&d, &cfg()).unwrap().name(),
+            "Makefile"
+        );
         let d = Document::from_bytes("script", b"#!/usr/bin/env python3\nprint(1)\n".to_vec());
         assert_eq!(DocHighlighter::detect(&d, &cfg()).unwrap().name(), "Python");
-        let d = Document::from_bytes("lib.py.gz", b"x = 1\n".to_vec()).filtered(Some("lesspipe".into()));
+        let d = Document::from_bytes("lib.py.gz", b"x = 1\n".to_vec())
+            .filtered(Some("lesspipe".into()));
         assert_eq!(DocHighlighter::detect(&d, &cfg()).unwrap().name(), "Python");
         let d = Document::from_bytes("notes", b"hello\n".to_vec());
         assert!(DocHighlighter::detect(&d, &cfg()).is_none());
@@ -615,12 +759,20 @@ mod tests {
         }
         assert_eq!(h.checkpoints.len(), MAX_CHECKPOINTS);
         let before = h.spans(&d, 2 * STRIDE + 1);
-        assert!(h.checkpoints.len() < MAX_CHECKPOINTS / 2 + 10, "{} kept", h.checkpoints.len());
+        assert!(
+            h.checkpoints.len() < MAX_CHECKPOINTS / 2 + 10,
+            "{} kept",
+            h.checkpoints.len()
+        );
         assert!(h.checkpoints.contains_key(&0) && h.checkpoints.contains_key(&1001));
         assert!(!h.checkpoints.contains_key(&(MAX_CHECKPOINTS + 999)));
         // Highlighting is unchanged: the near checkpoints are the real ones.
         let mut fresh = DocHighlighter::detect(&d, &cfg()).unwrap();
-        let key = |v: Vec<Span>| v.iter().map(|s| (s.start, s.end, s.fg, s.bg, s.bold)).collect::<Vec<_>>();
+        let key = |v: Vec<Span>| {
+            v.iter()
+                .map(|s| (s.start, s.end, s.fg, s.bg, s.bold))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(key(before), key(fresh.spans(&d, 2 * STRIDE + 1)));
     }
 

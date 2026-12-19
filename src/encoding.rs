@@ -59,7 +59,12 @@ impl AnsiStyle {
     fn apply_sgr(&mut self, params: &[u8]) {
         let nums: Vec<u16> = params
             .split(|&b| b == b';' || b == b':')
-            .map(|p| std::str::from_utf8(p).ok().and_then(|s| s.parse().ok()).unwrap_or(0))
+            .map(|p| {
+                std::str::from_utf8(p)
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0)
+            })
             .collect();
         let mut i = 0;
         while i < nums.len() {
@@ -90,7 +95,11 @@ impl AnsiStyle {
                         }
                         Some(2) => {
                             let c = match nums.get(i + 2..i + 5) {
-                                Some(&[r, g, b]) => Some(Color::Rgb { r: r as u8, g: g as u8, b: b as u8 }),
+                                Some(&[r, g, b]) => Some(Color::Rgb {
+                                    r: r as u8,
+                                    g: g as u8,
+                                    b: b as u8,
+                                }),
                                 _ => None,
                             };
                             i += 4;
@@ -220,7 +229,13 @@ impl Layout {
     }
 
     fn push(&mut self, ch: char, width: usize, kind: CellKind, byte: usize) {
-        self.cells.push(Cell { ch, width: width as u8, kind, byte, ansi: self.style });
+        self.cells.push(Cell {
+            ch,
+            width: width as u8,
+            kind,
+            byte,
+            ansi: self.style,
+        });
         self.col += width;
     }
 
@@ -401,9 +416,18 @@ mod tests {
 
     #[test]
     fn controls_and_invalid_bytes() {
-        assert_eq!(text(&layout(b"\x01x\xff", Encoding::Utf8, 8, usize::MAX, false)), "^Ax<FF>");
-        assert_eq!(text(&layout(b"\xc1", Encoding::Ascii7, 8, usize::MAX, false)), "A");
-        assert_eq!(text(&layout(b"\xe9", Encoding::Latin1, 8, usize::MAX, false)), "é");
+        assert_eq!(
+            text(&layout(b"\x01x\xff", Encoding::Utf8, 8, usize::MAX, false)),
+            "^Ax<FF>"
+        );
+        assert_eq!(
+            text(&layout(b"\xc1", Encoding::Ascii7, 8, usize::MAX, false)),
+            "A"
+        );
+        assert_eq!(
+            text(&layout(b"\xe9", Encoding::Latin1, 8, usize::MAX, false)),
+            "é"
+        );
     }
 
     #[test]
@@ -420,17 +444,32 @@ mod tests {
 
     #[test]
     fn ansi_colors_are_consumed_and_applied() {
-        let c = layout(b"a\x1b[1;31mb\x1b[0mc\x1b]8;;http://x\x07d", Encoding::Utf8, 8, usize::MAX, true);
+        let c = layout(
+            b"a\x1b[1;31mb\x1b[0mc\x1b]8;;http://x\x07d",
+            Encoding::Utf8,
+            8,
+            usize::MAX,
+            true,
+        );
         assert_eq!(text(&c), "abcd");
         assert_eq!(c[1].ansi.fg, Some(Color::AnsiValue(1)));
         assert!(c[1].ansi.bold);
         assert_eq!(c[2].ansi, AnsiStyle::default());
         assert_eq!(c[2].byte, 13);
-        let c = layout(b"\x1b[38;5;208mx\x1b[48;2;1;2;3my", Encoding::Utf8, 8, usize::MAX, true);
+        let c = layout(
+            b"\x1b[38;5;208mx\x1b[48;2;1;2;3my",
+            Encoding::Utf8,
+            8,
+            usize::MAX,
+            true,
+        );
         assert_eq!(c[0].ansi.fg, Some(Color::AnsiValue(208)));
         assert_eq!(c[1].ansi.bg, Some(Color::Rgb { r: 1, g: 2, b: 3 }));
         // Without ANSI mode, ESC is shown as a control character.
-        assert_eq!(text(&layout(b"\x1b[0m", Encoding::Utf8, 8, usize::MAX, false)), "^[[0m");
+        assert_eq!(
+            text(&layout(b"\x1b[0m", Encoding::Utf8, 8, usize::MAX, false)),
+            "^[[0m"
+        );
     }
 
     #[test]
@@ -475,7 +514,16 @@ mod tests {
     #[test]
     fn zero_width_and_c1_unicode() {
         // A combining accent is dropped; U+0085 (NEL) is shown in hex.
-        assert_eq!(text(&layout("e\u{301}\u{85}".as_bytes(), Encoding::Utf8, 8, usize::MAX, false)), "e<85>");
+        assert_eq!(
+            text(&layout(
+                "e\u{301}\u{85}".as_bytes(),
+                Encoding::Utf8,
+                8,
+                usize::MAX,
+                false
+            )),
+            "e<85>"
+        );
     }
 
     #[test]
@@ -483,7 +531,10 @@ mod tests {
         let mut s = AnsiStyle::default();
         s.apply_sgr(b"1;2;3;4;7;91;102");
         assert!(s.bold && s.dim && s.italic && s.underline && s.reverse);
-        assert_eq!((s.fg, s.bg), (Some(Color::AnsiValue(9)), Some(Color::AnsiValue(10))));
+        assert_eq!(
+            (s.fg, s.bg),
+            (Some(Color::AnsiValue(9)), Some(Color::AnsiValue(10)))
+        );
         s.apply_sgr(b"22;23;24;27;39;49");
         assert_eq!(s, AnsiStyle::default());
         // Empty parameters mean reset, like ESC[m.
@@ -505,17 +556,38 @@ mod tests {
         assert_eq!(text(&c), "ab");
         assert_eq!(c[1].ansi, AnsiStyle::default());
         // An escape cut off at the end of the line is shown raw.
-        assert_eq!(text(&layout(b"a\x1b[31", Encoding::Utf8, 8, usize::MAX, true)), "a^[[31");
+        assert_eq!(
+            text(&layout(b"a\x1b[31", Encoding::Utf8, 8, usize::MAX, true)),
+            "a^[[31"
+        );
         // An unterminated OSC is shown raw as well.
-        assert_eq!(text(&layout(b"\x1b]8;;x", Encoding::Utf8, 8, usize::MAX, true)), "^[]8;;x");
+        assert_eq!(
+            text(&layout(b"\x1b]8;;x", Encoding::Utf8, 8, usize::MAX, true)),
+            "^[]8;;x"
+        );
         // OSC terminated by ESC \ is consumed.
-        assert_eq!(text(&layout(b"\x1b]0;t\x1b\\z", Encoding::Utf8, 8, usize::MAX, true)), "z");
+        assert_eq!(
+            text(&layout(
+                b"\x1b]0;t\x1b\\z",
+                Encoding::Utf8,
+                8,
+                usize::MAX,
+                true
+            )),
+            "z"
+        );
     }
 
     #[test]
     fn stripping_escapes() {
-        assert_eq!(strip_ansi(b"\x1b[32m//\x1b[0m hi\tthere\n"), b"// hi\tthere\n");
-        assert_eq!(strip_ansi(b"\x1b]8;;http://x\x07link\x1b]8;;\x1b\\"), b"link");
+        assert_eq!(
+            strip_ansi(b"\x1b[32m//\x1b[0m hi\tthere\n"),
+            b"// hi\tthere\n"
+        );
+        assert_eq!(
+            strip_ansi(b"\x1b]8;;http://x\x07link\x1b]8;;\x1b\\"),
+            b"link"
+        );
         assert_eq!(strip_ansi(b"plain"), b"plain");
         // An escape that isn't a complete sequence is kept.
         assert_eq!(strip_ansi(b"a\x1b[3"), b"a\x1b[3");

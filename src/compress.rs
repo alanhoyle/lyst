@@ -72,7 +72,12 @@ pub struct Unpacked {
 
 /// Decompresses up to `limit` bytes of the file at `origin`. Fails if
 /// canceled, or if nothing at all could be decompressed.
-pub fn unpack(origin: &Origin, codec: Codec, limit: usize, cancel: &AtomicBool) -> io::Result<Unpacked> {
+pub fn unpack(
+    origin: &Origin,
+    codec: Codec,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> io::Result<Unpacked> {
     let (mut bytes, stop, result) = decode(origin, Some(codec), limit, cancel)?;
     match (stop, result) {
         (Some(Stop::Canceled), _) => Err(crate::archive::canceled()),
@@ -85,14 +90,26 @@ pub fn unpack(origin: &Origin, codec: Codec, limit: usize, cancel: &AtomicBool) 
                 "Showing the first {} of the decompressed file; the rest is too large to hold in memory",
                 size(bytes.len() as u64)
             );
-            Ok(Unpacked { bytes, note: Some(note) })
+            Ok(Unpacked {
+                bytes,
+                note: Some(note),
+            })
         }
         (None, Ok(())) => Ok(Unpacked { bytes, note: None }),
-        (None, Err(e)) if bytes.is_empty() => Err(invalid(format!("{} data can't be decompressed: {e}", codec.label()))),
+        (None, Err(e)) if bytes.is_empty() => Err(invalid(format!(
+            "{} data can't be decompressed: {e}",
+            codec.label()
+        ))),
         (None, Err(e)) => {
-            let note =
-                format!("The {} data is damaged or cut short after {}: {e}", codec.label(), size(bytes.len() as u64));
-            Ok(Unpacked { bytes, note: Some(note) })
+            let note = format!(
+                "The {} data is damaged or cut short after {}: {e}",
+                codec.label(),
+                size(bytes.len() as u64)
+            );
+            Ok(Unpacked {
+                bytes,
+                note: Some(note),
+            })
         }
     }
 }
@@ -106,12 +123,21 @@ pub(crate) fn decode(
     limit: usize,
     cancel: &AtomicBool,
 ) -> io::Result<(Vec<u8>, Option<Stop>, io::Result<()>)> {
-    let mut sink = Sink { buf: Vec::new(), limit, cancel, stop: None };
+    let mut sink = Sink {
+        buf: Vec::new(),
+        limit,
+        cancel,
+        stop: None,
+    };
     let mut r = BufReader::with_capacity(256 << 10, origin.reader()?);
     let result = match codec {
         None => io::copy(&mut r, &mut sink).map(drop),
-        Some(Codec::Gzip | Codec::Bgzf) => io::copy(&mut flate2::read::MultiGzDecoder::new(r), &mut sink).map(drop),
-        Some(Codec::Bzip2) => io::copy(&mut bzip2::read::MultiBzDecoder::new(r), &mut sink).map(drop),
+        Some(Codec::Gzip | Codec::Bgzf) => {
+            io::copy(&mut flate2::read::MultiGzDecoder::new(r), &mut sink).map(drop)
+        }
+        Some(Codec::Bzip2) => {
+            io::copy(&mut bzip2::read::MultiBzDecoder::new(r), &mut sink).map(drop)
+        }
         Some(Codec::Xz) => lzma_rs::xz_decompress(&mut r, &mut sink).map_err(|e| match e {
             lzma_rs::error::Error::IoError(e) => e,
             e => invalid(format!("{e:?}")),
@@ -130,7 +156,10 @@ fn zstd(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<()> {
             Ok(mut d) => {
                 io::copy(&mut d, out)?;
             }
-            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame { length, .. })) => {
+            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                length,
+                ..
+            })) => {
                 io::copy(&mut r.take(length.into()), &mut io::sink())?;
             }
             Err(e) => return Err(invalid(e.to_string())),
@@ -142,7 +171,11 @@ fn zstd(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<()> {
 /// A size for messages: "4232 bytes", "1.2M".
 pub fn size(n: u64) -> String {
     let h = crate::browser::human_size(n);
-    if h.ends_with(|c: char| c.is_ascii_digit()) { format!("{h} bytes") } else { h }
+    if h.ends_with(|c: char| c.is_ascii_digit()) {
+        format!("{h} bytes")
+    } else {
+        h
+    }
 }
 
 /// Why `decode` stopped before the end.
@@ -218,7 +251,11 @@ mod tests {
         // Single segment, 4-byte content size.
         let mut v = vec![0x28, 0xb5, 0x2f, 0xfd, 0b1010_0000];
         v.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        let chunks: Vec<&[u8]> = if b.is_empty() { vec![b] } else { b.chunks(1000).collect() };
+        let chunks: Vec<&[u8]> = if b.is_empty() {
+            vec![b]
+        } else {
+            b.chunks(1000).collect()
+        };
         for (i, c) in chunks.iter().enumerate() {
             let last = u32::from(i + 1 == chunks.len());
             let header = last | ((c.len() as u32) << 3); // raw block type 0
@@ -237,7 +274,12 @@ mod tests {
 
     fn run(packed: Vec<u8>, limit: usize) -> io::Result<Unpacked> {
         let codec = detect(&packed).expect("recognized");
-        unpack(&Origin::Bytes(Arc::from(packed)), codec, limit, &AtomicBool::new(false))
+        unpack(
+            &Origin::Bytes(Arc::from(packed)),
+            codec,
+            limit,
+            &AtomicBool::new(false),
+        )
     }
 
     #[test]
@@ -245,12 +287,20 @@ mod tests {
         assert_eq!(detect(&gzip(TEXT)), Some(Codec::Gzip));
         assert_eq!(detect(&bgzf_block(TEXT)), Some(Codec::Bgzf));
         assert_eq!(detect(&bzip2(TEXT)), Some(Codec::Bzip2));
-        assert_eq!(detect(&bzip2(b"")), Some(Codec::Bzip2), "an empty bzip2 stream");
+        assert_eq!(
+            detect(&bzip2(b"")),
+            Some(Codec::Bzip2),
+            "an empty bzip2 stream"
+        );
         assert_eq!(detect(&xz(TEXT)), Some(Codec::Xz));
         assert_eq!(detect(&zstd_raw(TEXT)), Some(Codec::Zstd));
         assert_eq!(detect(&skippable(3)), Some(Codec::Zstd));
         assert_eq!(detect(TEXT), None);
-        assert_eq!(detect(b"BZh9 is just text here\n"), None, "BZh alone isn't enough");
+        assert_eq!(
+            detect(b"BZh9 is just text here\n"),
+            None,
+            "BZh alone isn't enough"
+        );
         assert_eq!(detect(b""), None);
     }
 
@@ -280,7 +330,9 @@ mod tests {
 
     #[test]
     fn too_large_keeps_whole_lines_from_the_start() {
-        let big: Vec<u8> = (0..1000).flat_map(|i| format!("line {i}\n").into_bytes()).collect();
+        let big: Vec<u8> = (0..1000)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
         let u = run(gzip(&big), 100).unwrap();
         assert!(big.starts_with(&u.bytes));
         assert!(u.bytes.len() <= 100 && u.bytes.ends_with(b"\n"));
@@ -292,7 +344,9 @@ mod tests {
 
     #[test]
     fn cut_short_data_shows_what_was_decompressed() {
-        let big: Vec<u8> = (0..20_000).flat_map(|i| format!("row {i}\n").into_bytes()).collect();
+        let big: Vec<u8> = (0..20_000)
+            .flat_map(|i| format!("row {i}\n").into_bytes())
+            .collect();
         let packed = gzip(&big);
         let u = run(packed[..packed.len() / 2].to_vec(), MAX_OUTPUT).unwrap();
         assert!(!u.bytes.is_empty() && big.starts_with(&u.bytes));
@@ -304,7 +358,13 @@ mod tests {
     #[test]
     fn canceling_stops_with_interrupted() {
         let packed = gzip(&vec![b'x'; 1 << 20]);
-        let e = unpack(&Origin::Bytes(Arc::from(packed)), Codec::Gzip, MAX_OUTPUT, &AtomicBool::new(true)).unwrap_err();
+        let e = unpack(
+            &Origin::Bytes(Arc::from(packed)),
+            Codec::Gzip,
+            MAX_OUTPUT,
+            &AtomicBool::new(true),
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
     }
 }

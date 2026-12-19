@@ -12,12 +12,20 @@ fn lyst() -> Command {
         c.env_remove(v);
     }
     // Keep the user's settings file out of the tests too.
-    c.env("LYST_CONFIG_DIR", std::env::temp_dir().join("lyst-cli-no-config-here"));
+    c.env(
+        "LYST_CONFIG_DIR",
+        std::env::temp_dir().join("lyst-cli-no-config-here"),
+    );
     c
 }
 
 fn run(mut c: Command, stdin: &[u8]) -> Output {
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     child.stdin.take().unwrap().write_all(stdin).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -82,7 +90,11 @@ fn browser_refuses_to_run_without_a_terminal() {
 
 #[test]
 fn bad_arguments_are_rejected() {
-    for args in [&["--tabs", "0"][..], &["--theme", "no-such-theme"], &["--encoding", "ebcdic"]] {
+    for args in [
+        &["--tabs", "0"][..],
+        &["--theme", "no-such-theme"],
+        &["--encoding", "ebcdic"],
+    ] {
         let mut c = lyst();
         c.args(args);
         let out = run(c, b"");
@@ -96,7 +108,10 @@ fn info_flags() {
         let mut c = lyst();
         c.arg(flag);
         let out = run(c, b"");
-        assert!(String::from_utf8_lossy(&out.stdout).contains(env!("CARGO_PKG_VERSION")), "{flag}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(env!("CARGO_PKG_VERSION")),
+            "{flag}"
+        );
     }
 
     let mut c = lyst();
@@ -118,12 +133,16 @@ fn preprocessor_output_replaces_file_contents() {
 
     // LYST_OPEN takes precedence over LESSOPEN.
     let mut c = lyst();
-    c.env("LESSOPEN", "|echo less %s").env("LYST_OPEN", "|echo lyst").arg(&f);
+    c.env("LESSOPEN", "|echo less %s")
+        .env("LYST_OPEN", "|echo lyst")
+        .arg(&f);
     assert_eq!(run(c, b"").stdout, b"lyst\n");
 
     // --no-preprocess shows the original.
     let mut c = lyst();
-    c.env("LYST_OPEN", "|tr a-z A-Z < %s").arg("--no-preprocess").arg(&f);
+    c.env("LYST_OPEN", "|tr a-z A-Z < %s")
+        .arg("--no-preprocess")
+        .arg(&f);
     assert_eq!(run(c, b"").stdout, b"shout\n");
 
     // A text file of 64 MB or more is shown as it is.
@@ -132,10 +151,16 @@ fn preprocessor_output_replaces_file_contents() {
     std::fs::write(&big, &text).unwrap();
     let mut c = lyst();
     c.env("LYST_OPEN", "|echo pre").arg(&big);
-    assert!(run(c, b"").stdout == text.as_bytes(), "the big text file itself");
+    assert!(
+        run(c, b"").stdout == text.as_bytes(),
+        "the big text file itself"
+    );
     // A binary file that big still goes through the preprocessor.
     let bin = d.join("big.bin");
-    std::fs::File::create(&bin).unwrap().set_len(64 << 20).unwrap();
+    std::fs::File::create(&bin)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
     let mut c = lyst();
     c.env("LYST_OPEN", "|echo pre").arg(&bin);
     assert_eq!(run(c, b"").stdout, b"pre\n");
@@ -150,7 +175,11 @@ fn preprocessor_output_replaces_file_contents() {
 
     // A preprocessor that only adds colors is ignored in favor of the file.
     let mut c = lyst();
-    c.env("LYST_OPEN", "|printf '\\033[32m'; cat %s; printf '\\033[0m'").arg(&f);
+    c.env(
+        "LYST_OPEN",
+        "|printf '\\033[32m'; cat %s; printf '\\033[0m'",
+    )
+    .arg(&f);
     assert_eq!(run(c, b"").stdout, b"shout\n");
 
     // lesspipe's "==> ..." tips are switched off.
@@ -176,7 +205,9 @@ fn bgzf_block(b: &[u8]) -> Vec<u8> {
     let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
     deflated.write_all(b).unwrap();
     let deflated = deflated.finish().unwrap();
-    let mut v = vec![0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0];
+    let mut v = vec![
+        0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, b'B', b'C', 2, 0,
+    ];
     v.extend_from_slice(&((deflated.len() + 25) as u16).to_le_bytes());
     v.extend_from_slice(&deflated);
     let mut crc = flate2::Crc::new();
@@ -203,7 +234,9 @@ fn compressed_files_are_decompressed() {
     assert!(out.stderr.is_empty());
 
     // bgzip, as tabix makes it: many blocks, read one at a time.
-    let rows: Vec<u8> = (0..20_000).flat_map(|i| format!("chr1\t{i}\n").into_bytes()).collect();
+    let rows: Vec<u8> = (0..20_000)
+        .flat_map(|i| format!("chr1\t{i}\n").into_bytes())
+        .collect();
     let mut packed: Vec<u8> = rows.chunks(5000).flat_map(bgzf_block).collect();
     packed.extend_from_slice(&bgzf_block(b""));
     let bgz = d.join("rows.vcf.gz");
@@ -216,7 +249,9 @@ fn compressed_files_are_decompressed() {
     assert_eq!(run(lyst(), &gzip(text)).stdout, text);
 
     // Data cut short: what could be decompressed, and a warning.
-    let big: Vec<u8> = (0..20_000).flat_map(|i| format!("row {i}\n").into_bytes()).collect();
+    let big: Vec<u8> = (0..20_000)
+        .flat_map(|i| format!("row {i}\n").into_bytes())
+        .collect();
     let packed = gzip(&big);
     let cut = d.join("cut.txt.gz");
     std::fs::write(&cut, &packed[..packed.len() / 2]).unwrap();
@@ -232,7 +267,8 @@ fn compressed_files_are_decompressed() {
     h.set_size(text.len() as u64);
     h.set_mode(0o644);
     h.set_cksum();
-    tar.append_data(&mut h, "inner/calls.vcf", &text[..]).unwrap();
+    tar.append_data(&mut h, "inner/calls.vcf", &text[..])
+        .unwrap();
     let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
     bz.write_all(&tar.into_inner().unwrap()).unwrap();
     let tbz = d.join("project.tar.bz2");
@@ -274,8 +310,15 @@ fn bam_and_bcf_print_as_sam_and_vcf() {
     let mut c = lyst();
     c.arg("samples/reads.bam");
     let out = run(c, b"");
-    let sam: Vec<u8> = std::fs::read("samples/reads.sam").unwrap().into_iter().filter(|&b| b != b'\r').collect();
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), String::from_utf8(sam).unwrap());
+    let sam: Vec<u8> = std::fs::read("samples/reads.sam")
+        .unwrap()
+        .into_iter()
+        .filter(|&b| b != b'\r')
+        .collect();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(sam).unwrap()
+    );
 
     // The records come back as written; BCF stores floats in binary, so
     // AF=0.10 shows as 0.1, as bcftools shows it.
@@ -292,10 +335,17 @@ fn bam_and_bcf_print_as_sam_and_vcf() {
     let records = |s: &str| {
         s.lines()
             .filter(|l| !l.starts_with("##"))
-            .map(|l| l.split('\t').enumerate().map(|(i, f)| if i == 7 { af(f) } else { f.to_string() }).collect::<Vec<_>>())
+            .map(|l| {
+                l.split('\t')
+                    .enumerate()
+                    .map(|(i, f)| if i == 7 { af(f) } else { f.to_string() })
+                    .collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>()
     };
-    let want = String::from_utf8(std::fs::read("samples/variants.vcf").unwrap()).unwrap().replace('\r', "");
+    let want = String::from_utf8(std::fs::read("samples/variants.vcf").unwrap())
+        .unwrap()
+        .replace('\r', "");
     assert_eq!(records(&vcf), records(&want));
     assert!(vcf.starts_with("##fileformat=VCFv4.2\n"));
 }
@@ -308,7 +358,11 @@ fn media_files_print_their_metadata() {
         String::from_utf8(run(c, b"").stdout).unwrap()
     };
     let photo = table("samples/photo.jpg");
-    assert!(photo.starts_with("Section\tField\tValue\nFile\tFormat\tJPEG\nImage\tDimensions\t64 × 48\n"), "{photo}");
+    assert!(
+        photo
+            .starts_with("Section\tField\tValue\nFile\tFormat\tJPEG\nImage\tDimensions\t64 × 48\n"),
+        "{photo}"
+    );
     assert!(photo.contains("Exif\tExposureTime\t1/250\n"));
     assert!(photo.contains("GPS\tPosition\t35.904500, -79.046900 (123 m)\n"));
     let song = table("samples/tone.mp3");
@@ -331,7 +385,8 @@ fn the_settings_file_is_read_before_the_command_line() {
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("config"), config).unwrap();
         let mut c = lyst();
-        c.env("LYST_CONFIG_DIR", &cfg).env("LYST_OPEN", "|tr a-z A-Z < %s");
+        c.env("LYST_CONFIG_DIR", &cfg)
+            .env("LYST_OPEN", "|tr a-z A-Z < %s");
         c
     };
     // A setting from the file applies...
@@ -353,10 +408,16 @@ fn the_settings_file_is_read_before_the_command_line() {
     let out = run(c, b"");
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("cfg/config") && err.contains("--bogus") && err.contains("--no-config"), "{err}");
+    assert!(
+        err.contains("cfg/config") && err.contains("--bogus") && err.contains("--no-config"),
+        "{err}"
+    );
     let mut c = with("notes.txt\n");
     c.arg(&f);
-    assert!(String::from_utf8_lossy(&run(c, b"").stderr).contains("only options belong in the settings file"));
+    assert!(
+        String::from_utf8_lossy(&run(c, b"").stderr)
+            .contains("only options belong in the settings file")
+    );
     let mut c = with("--bogus\n");
     c.arg("--no-config").arg(&f);
     assert_eq!(run(c, b"").stdout, b"SHOUT\n");

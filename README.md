@@ -143,6 +143,7 @@ lyst --list-syntaxes     # your syntaxes are marked *, problems are listed
 - `h`, `F1` or `?` in lyst lists every key; `lyst --help` every option
 - [docs/reference.md](docs/reference.md): every format, the limits, environment
   variables, and the files lyst reads and writes
+- [CHANGELOG.md](CHANGELOG.md): what each version changed
 - [samples/README.md](samples/README.md): the sample files
 - [demo/README.md](demo/README.md): recording the demo above
 

@@ -3,7 +3,7 @@
 What changed for people using lyst, newest first. Work on tests, builds and
 plans is left out. The [reference](docs/reference.md) has the details.
 
-## Unreleased
+## [0.10.1] - 2026-12-19
 
 ### Fixed
 
@@ -239,6 +239,7 @@ The first release.
   application, and works with `LESSOPEN` preprocessors.
 - Binaries for Linux, macOS and Windows.
 
+[0.10.1]: https://github.com/alanhoyle/lyst/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/alanhoyle/lyst/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/alanhoyle/lyst/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/alanhoyle/lyst/compare/v0.9.0...v0.9.1

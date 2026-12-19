@@ -16,8 +16,7 @@ what's in the sound: silence, clipping, where the loud parts are.
   why instead, and doesn't offer to send the file anywhere.
 - **Show a waveform** above the metadata table: a picture of the whole
   file's loudness from start to end, like an audio editor's overview. It's
-  drawn the way lyst draws pictures, so it works everywhere, over SSH
-  too.
+  drawn with half blocks, so it works everywhere, over SSH too.
 - **During playback,** a playhead moves across the waveform, with the time
   in the status bar. The arrows seek.
 - **Optional views during playback:** a spectrogram, or an octave-band
@@ -94,16 +93,17 @@ back end links to `libasound`. A static binary can't load the system's
 ## In the viewer
 
 An audio file opens as it does now, with the waveform above the metadata
-table, as a picture sits above an image's table:
+table, where an image's picture would be:
 
 - **The waveform:** for each column, the peak and RMS level of that slice
   of the file, mirrored around a center line. Peaks are drawn in a dimmer
   color, RMS brighter, and clipping (samples at full scale) in red. Stereo
   is shown as one combined line, the loudest of the channels.
-- **Drawn as a picture:** it's rendered to an image and handed to the
-  existing picture code (`src/picture.rs`). That gives half blocks
-  everywhere, and full resolution in kitty, iTerm2 and others, with no
-  second drawing path.
+- **Always half blocks,** even in kitty, iTerm2 and other terminals that
+  can show full-resolution pictures. One column per slice and two rows of
+  pixels a character are enough for an overview. It reuses the half-block
+  drawing in `src/picture.rs`, and moving the playhead redraws only the
+  cells that change.
 - **Decoded on a background thread,** with progress, since an hour of FLAC
   takes a few seconds. The waveform fills in from the left as it goes.
   Peaks are kept per small block, so a resize redraws it without decoding
@@ -158,8 +158,9 @@ a second time:
 - **The scale:** a dB scale on the left, band labels underneath, and an
   overall level meter (RMS and peak) at the right.
 
-**Why text instead of pictures:** both are drawn as text (half and eighth
-blocks), not as pictures through kitty or iTerm2. Sending a full image 30
+**Why text instead of pictures:** like the waveform, both are drawn as text
+(half and eighth blocks), not as pictures through kitty or iTerm2. They
+don't need the resolution, and sending a full image 30
 times a second is too much for those protocols, and text redraws only the
 cells that change.
 
@@ -183,7 +184,7 @@ Each step gets its own commit:
    - the size measured
    - the ALSA loading question answered
 2. **The waveform:** decoding to peak and RMS blocks on a background
-   thread, rendered as a picture above the table, in the viewer and the
+   thread, drawn with half blocks above the table, in the viewer and the
    preview. `samples/tone.mp3` and `tone.flac` show it.
 3. **Playback:** the local checks, play/pause, seek, stop on leaving, the
    status bar, and the messages when it can't play.

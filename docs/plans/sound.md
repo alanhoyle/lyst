@@ -1,6 +1,7 @@
 # Plan: play sound files, and show their waveform
 
-Status: **not started** (planned December 2026).
+Status: **step 1 (the dependencies) is done,** apart from its first CI run
+(December 2026). Nothing uses them yet.
 
 ## Problem
 
@@ -42,8 +43,15 @@ All three pass the two-week rule:
   every build.
 - Only the decoders needed are turned on: mp3, flac, wav/pcm, vorbis, and
   aac with isomp4.
-- **Measure the size added** in step 1, as was done for PDF. Expect about
-  1–2 MB.
+- **Size added,** measured on an Apple silicon release build (9.46 MB
+  before): 1.22 MB for symphonia's decoders, which every build gets, and
+  0.27 MB more for rodio and cpal. 1.49 MB in all.
+- **symphonia is under the MPL 2.0,** lyst's first such dependency. It can
+  be used from MIT code unchanged, but the binaries should come with a
+  notice saying where its source is. Add one before the first release that
+  uses it.
+- rodio prints a message to stderr when its output is dropped. Turn that off
+  with `log_on_drop(false)`, or it lands on lyst's screen.
 
 ## Local or remote
 
@@ -81,14 +89,19 @@ back end links to `libasound`. A static binary can't load the system's
     nothing changes for their builds)
   - off by default on Linux
 
-  `cargo install lyst --features sound` on Linux builds it against the
+  `cargo install --git https://github.com/alanhoyle/lyst --features sound` on Linux builds it against the
   system's ALSA, which needs `libasound2-dev` or the like.
 - **The Linux release binaries have no playback,** and say so when the play
   key is pressed. **The waveform is in every build,** since symphonia is
   pure Rust.
-- **Check in step 1** whether cpal 0.18's `alsa` dependency can load
-  `libasound` at run time in a glibc build. If it can, a separate glibc
-  Linux build with sound could be added to the release later.
+- **cpal can't load `libasound` at run time,** even in a glibc build: its
+  `alsa-sys` finds the library with pkg-config when it's built, and links to
+  it. A glibc binary with sound wouldn't start at all on a system without
+  `libasound.so.2`. So the release gets no Linux build with sound. Turning
+  on cpal's PulseAudio or PipeWire back ends doesn't help, as it links to
+  ALSA as well.
+- **CI** lints and tests the `sound` feature in both Linux jobs, with
+  `libasound2-dev` installed.
 
 ## In the viewer
 
@@ -177,7 +190,7 @@ options.
 
 Each step gets its own commit:
 
-1. **The dependencies.** rodio, cpal and symphonia at those versions,
+1. **The dependencies (done).** rodio, cpal and symphonia at those versions,
    pinned, with only the decoders needed. Then:
    - the `sound` feature and the Linux arrangement
    - CI on all four jobs

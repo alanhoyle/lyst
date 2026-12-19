@@ -32,6 +32,9 @@ regex = "1.13.2"
 regex-syntax = "0.8.12"
 ruzstd = "0.9.1"
 sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["bzip2"] }
+# Decodes audio for the waveform, in every build. The version rodio uses, so
+# only one copy is built.
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "plist-load", "regex-fancy", "yaml-load"] }
 tar = { version = "0.4.46", default-features = false }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
@@ -44,6 +47,20 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 # Only used to signal a preprocessor's process group on Unix.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+
+# Plays sound (through cpal): always on macOS and Windows. Elsewhere it links
+# to the system's ALSA, which the static Linux binaries can't, so it's only
+# there with the `sound` feature.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+rodio = { version = "=0.23.0", default-features = false, features = ["flac", "mp3", "mp4", "playback", "vorbis", "wav"] }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+rodio = { version = "=0.23.0", default-features = false, features = ["flac", "mp3", "mp4", "playback", "vorbis", "wav"], optional = true }
+
+[features]
+# Playback on Linux; needs ALSA's headers (libasound2-dev) to build. Changes
+# nothing on macOS and Windows, which always have it.
+sound = ["dep:rodio"]
 
 [dev-dependencies]
 # Write RAR and 7z archives for the tests.

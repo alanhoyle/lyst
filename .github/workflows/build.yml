@@ -64,6 +64,15 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # The release binaries are static, so they can't link to ALSA and have no
+      # playback. This checks that people can still build it in.
+      - name: Check the sound feature
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libasound2-dev
+          cargo clippy --all-targets --locked --features sound -- -D warnings
+          cargo test --locked --features sound
+
       - name: Build release
         shell: bash
         run: |

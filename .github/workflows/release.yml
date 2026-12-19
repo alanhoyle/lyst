@@ -74,7 +74,7 @@ jobs:
             name=$(basename "$d")
             dir="lyst-$TAG-$name"
             mkdir "$dir"
-            cp README.md LICENSE "$dir/"
+            cp README.md LICENSE NOTICE.md "$dir/"
             if [ -f "$d/lyst.exe" ]; then
               cp "$d/lyst.exe" "$dir/"
               zip -qr "dist/$dir.zip" "$dir"

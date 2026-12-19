@@ -86,7 +86,8 @@ lyst samples/project.tar.gz   # an archive: Enter views a file, X returns
   VCF), NumPy `.npy`/`.npz`, and R `.rds`/`.RData`, as tables
 - **Images, audio and video:** pictures drawn in the terminal (full resolution
   in kitty, Ghostty, iTerm2, WezTerm and others), and metadata such as EXIF and
-  tags
+  tags. Sound files show their waveform, and play (on Linux, if built
+  [with sound](docs/reference.md#sound))
 - **Anything else** that `lesspipe` or another `LESSOPEN` preprocessor can turn
   into text, such as PDFs and Word documents
 
@@ -152,5 +153,8 @@ Built with [syntect](https://crates.io/crates/syntect) and
 [image](https://crates.io/crates/image),
 [nom-exif](https://crates.io/crates/nom-exif),
 [lofty](https://crates.io/crates/lofty) and
-[infer](https://crates.io/crates/infer) (media and file types), and
-[crossterm](https://crates.io/crates/crossterm).
+[infer](https://crates.io/crates/infer) (media and file types),
+[Symphonia](https://crates.io/crates/symphonia) and
+[rodio](https://crates.io/crates/rodio) (sound), and
+[crossterm](https://crates.io/crates/crossterm). See [NOTICE.md](NOTICE.md) for
+licenses.

@@ -12,6 +12,7 @@ press `h` in lyst; for options, run `lyst --help`.
 - [RTF documents](#rtf-documents)
 - [JSON and XML](#json-and-xml)
 - [Images, audio and video](#images-audio-and-video)
+- [Sound](#sound)
 - [Input preprocessors](#input-preprocessors)
 - [Large files](#large-files)
 - [Following and pipes](#following-and-pipes)
@@ -209,6 +210,58 @@ the screen; `I` switches between the picture and the metadata.
 - To see an image's bytes instead, give it on standard input: `lyst < photo.jpg`
   shows a hex dump.
 
+## Sound
+
+MP3, FLAC, WAV, Ogg Vorbis and AAC (also in M4A) files show their waveform above
+their metadata, in the viewer and the browser's preview pane, and play in the
+viewer. Other audio files (Opus, AIFF, APE, Apple Lossless) show their metadata
+only.
+
+**The waveform** is the whole file from start to end, filling in from the left
+as it's read:
+
+- The bright part is the average (RMS) level, the dimmer part the peaks, and red
+  marks full scale, where the sound may be clipped. Stereo shows the louder
+  channel.
+- It needs at least 10 rows and 10 columns of text area, and is always drawn
+  with half blocks.
+
+**Playing,** in the viewer:
+
+| Key       | Button           | Does                                                    |
+| --------- | ---------------- | ------------------------------------------------------- |
+| Space     | `Play` / `Pause` | play or pause                                           |
+| `←` / `→` | `« 5s` / `5s »`  | back or on 5 seconds; 30 with Shift. Keys: once playing |
+| Home      |                  | back to the start, once playing                         |
+| Tab       |                  | while playing: waveform, spectrogram or analyzer        |
+
+Until the sound is played, the arrows and Home work as in any table. Leaving the
+file stops it. The buttons are hidden while the mouse is off (`F9`), and some
+terminals keep Shift-click for themselves.
+
+- **The spectrogram** shows about the last 10 seconds, scrolling left. Pitch goes
+  up, on a log scale from 20 Hz to the highest the file can hold, and color is
+  loudness, down to 80 dB below full scale.
+- **The analyzer** shows the level in each band, in dB below full scale, with a
+  marker that holds each peak for a second, and the overall level at the right.
+  It has 31 bands, a third of an octave each, where they fit (about 72 columns),
+  or else 10 octaves. `--octave-bands 1` or `3` chooses.
+- `--sound-view` sets the view to start with, and Ctrl-S saves the one in use.
+
+**Where it plays:** only on the computer lyst runs on, so not over SSH, where the
+sound would come out of the other machine. Space then says why. Inside tmux, lyst
+asks tmux how the terminal is attached. mosh can't be told apart from a local
+session.
+
+**On Linux,** the downloadable binaries show the waveform but can't play: they're
+static, and playing needs the system's ALSA library. To have sound, build lyst
+with the `sound` feature:
+
+```shell
+sudo apt install libasound2-dev pkg-config   # Fedora: alsa-lib-devel pkgconf-pkg-config
+cargo install --locked --git https://github.com/alanhoyle/lyst --features sound
+```
+
 ## Input preprocessors
 
 lyst runs input preprocessors the way `less` does, from `LYST_OPEN` and
@@ -303,6 +356,7 @@ it. Searching works through the file in pieces the same way.
 | Preview of a compressed file              | 4 MB                   | the start                         |
 | Preview of an archive                     | 1,000 entries          | the first 1,000                   |
 | Preview of a spreadsheet, NumPy or R file | 50 MB                  | not read                          |
+| Waveform in a preview                     | 200 MB file            | no waveform                       |
 | Preview's preprocessor                    | 5 seconds              | stopped, with a message           |
 
 ## Environment variables

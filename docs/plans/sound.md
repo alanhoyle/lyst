@@ -1,7 +1,7 @@
 # Plan: play sound files, and show their waveform
 
-Status: **steps 1 to 4 are done** (December 2026), but for trying playback by
-hand on Windows. The docs (step 5) are left.
+Status: **all five steps are done** (December 2026). What's left is trying
+playback by hand on Windows, and on Linux built with sound.
 
 ## Problem
 
@@ -49,8 +49,7 @@ All three pass the two-week rule:
   0.27 MB more for rodio and cpal. 1.49 MB in all.
 - **symphonia is under the MPL 2.0,** lyst's first such dependency. It can
   be used from MIT code unchanged, but the binaries should come with a
-  notice saying where its source is. Add one before the first release that
-  uses it.
+  notice saying where its source is: `NOTICE.md`, which releases include.
 - rodio prints a message to stderr when its output is dropped. Turn that off
   with `log_on_drop(false)`, or it lands on lyst's screen.
 
@@ -233,7 +232,7 @@ Each step gets its own commit:
      heard, or the views would jerk.
    - 0.25 MB more, and about 2% of a CPU while shown, on an Apple silicon
      Mac.
-5. **Docs:** the help text, a "Sound" part in `docs/reference.md`'s media
+5. **Docs (done):** the help text, a "Sound" part in `docs/reference.md`'s media
    section (including the Linux feature and the views), and a line in the
    README.
 

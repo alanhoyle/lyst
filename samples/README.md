@@ -18,7 +18,7 @@ Small files for trying lyst's table view by hand (`lyst samples/people.csv`).
 | `variants.bcf` | `variants.vcf` as BCF |
 | `counts.npy`, `study.npz` | NumPy: a float matrix, and five arrays (ints, text, datetimes, booleans, a 3-D array) |
 | `photo.jpg` | A JPEG's metadata: EXIF camera, exposure and date fields, and a GPS position |
-| `tone.mp3`, `tone.flac` | Audio metadata: duration, sample rate, ID3v2 tags with a cover picture, and Vorbis comments |
+| `tone.mp3`, `tone.flac` | Audio metadata: duration, sample rate, ID3v2 tags with a cover picture, and Vorbis comments, under a waveform (a thin line: they're quiet, steady tones); Space plays them |
 | `clip.mov` | Video metadata: duration, dimensions, creation date and location, and its audio track |
 | `comic.cbz`, `comic.cbr`, `comic.cb7`, `comic.cbt` | Comic books (zip, RAR, 7z, tar): the cover in the preview pane, the details from `ComicInfo.xml`, and three pages stored out of order (`page10` first) that PgDn turns in reading order |
 | `api.json` | Minified JSON, laid out when opened (`P` shows it as it is): nested objects, `1.20e2`-style numbers kept as written, a `\u` escape, empty arrays and objects |

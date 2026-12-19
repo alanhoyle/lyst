@@ -74,7 +74,8 @@ ARCHIVES, DATA AND COMPRESSED FILES
   their pages and details; spreadsheets (xlsx, xls, xlsb, ods) their sheets; .npz
   files their arrays; .RData files and R lists their objects. A single
   sheet, array or R object is a table. BAM and BCF show as SAM and VCF;
-  images, audio and video as a table of their metadata (EXIF, tags).
+  images, audio and video as a table of their metadata (EXIF, tags),
+  with the waveform of MP3, FLAC, WAV, Ogg Vorbis and AAC sound above it.
   Up / Down, PgUp / PgDn    select an entry in the listing
   Enter or double-click     view it (an archive inside opens as a listing)
   PgDn / PgUp on a picture  the next or previous file (a comic's page)
@@ -667,6 +668,10 @@ struct View {
     image: Option<Box<Image>>,
     /// Whether this file was checked for a picture.
     image_tried: bool,
+    /// A sound file's waveform, shown above its metadata table.
+    wave: Option<crate::waveform::Waveform>,
+    /// Whether this file was checked for a waveform.
+    wave_tried: bool,
 }
 
 /// An image file's decoded picture, and how it's shown.
@@ -849,6 +854,7 @@ impl App {
         };
         app.view = app.fresh_view();
         app.attach_image();
+        app.attach_wave();
         if app.view.hex && !app.opts.hex {
             app.flash("Binary file: showing hex (H to toggle)");
         }
@@ -975,6 +981,60 @@ impl App {
             Ok(Err(e)) => self.flash(format!("Can't show the picture: {e}")),
             Err(e) => self.flash(format!("Not showing the picture: {e}")),
         }
+    }
+
+    /// Starts decoding the waveform of a sound file, the first time it's
+    /// shown: in a preview too, unless the file is very big. Not for a file
+    /// taken from an archive, whose bytes `open_entry` has.
+    fn attach_wave(&mut self) {
+        if self.view.wave_tried || !self.stack.is_empty() {
+            return;
+        }
+        self.view.wave_tried = true;
+        // Only over a metadata table, and never opening a pipe again.
+        if self.doc.table.is_none() || self.view.table.is_none() {
+            return;
+        }
+        let Some(path) = self.current_path().filter(|p| p.is_file()) else { return };
+        let max = if self.chrome { u64::MAX } else { crate::waveform::PREVIEW_MAX };
+        self.view.wave = crate::archive::Origin::file(path).ok().and_then(|o| crate::waveform::Waveform::start(o, max));
+    }
+
+    /// The rows the waveform takes at the top of the text area, with the
+    /// blank one under it. None over a hex dump or a page of help.
+    fn wave_rows(&self) -> usize {
+        let shown = !self.view.hex
+            && !matches!(self.mode, Mode::Help { .. } | Mode::Info { .. })
+            && self.view.wave.as_ref().is_some_and(|w| !w.failed());
+        match crate::waveform::rows_for(self.width, self.area_rows()) {
+            n if shown && n > 0 => n + 1,
+            _ => 0,
+        }
+    }
+
+    /// The waveform, above the table.
+    fn draw_wave(&self, out: &mut impl Write) -> io::Result<()> {
+        let rows = self.wave_rows();
+        let Some(w) = self.view.wave.as_ref().filter(|_| rows > 0) else { return Ok(()) };
+        let picture = w.picture(self.width, rows - 1);
+        for y in 0..rows {
+            let mut p = self.painter();
+            if let Some(row) = picture.get(y) {
+                crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
+            }
+            p.finish(out, self.area_top() + y, self.theme.text)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the waveform is still filling in.
+    pub fn wave_filling(&self) -> bool {
+        self.view.wave.as_ref().is_some_and(|w| !w.settled())
+    }
+
+    /// Whether there's more of the waveform to draw.
+    pub fn tick_wave(&mut self) -> bool {
+        self.view.wave.as_mut().is_some_and(crate::waveform::Waveform::tick)
     }
 
     /// The picture of an image taken from an archive, decoded.
@@ -1169,6 +1229,7 @@ impl App {
                 self.view = View::new(&doc, &self.opts);
                 self.doc = doc;
                 self.attach_image();
+                self.attach_wave();
                 self.invalidate_layout();
                 self.goto_line(line);
                 self.show_note();
@@ -1305,6 +1366,8 @@ impl App {
             Some(d) => (d.base, d.base_view),
             None => (std::mem::replace(&mut self.doc, Document::from_bytes("", Vec::new())), std::mem::take(&mut self.view)),
         };
+        // The waveform stays, whichever rows of the table are shown.
+        let wave = base_view.wave.take().or_else(|| self.view.wave.take());
         self.view.cur_match = None;
         self.opts.follow = false;
         self.invalidate_layout();
@@ -1318,6 +1381,7 @@ impl App {
             }
             self.doc = base;
             self.view = base_view;
+            self.view.wave = wave;
             self.normalize();
             return true;
         }
@@ -1342,6 +1406,7 @@ impl App {
             lines.partition_point(|&l| l < top).min(lines.len().saturating_sub(1))
         };
         view.derived = Some(Box::new(Derived { base, base_view, ops, map: lines }));
+        (view.wave, view.wave_tried) = (wave, true);
         self.doc = doc;
         self.view = view;
         self.normalize();
@@ -1579,9 +1644,15 @@ impl App {
 
     // ---------------------------------------------------------------- geometry
 
-    fn text_rows(&self) -> usize {
+    /// The rows between the bars, for the text and what's above it.
+    fn area_rows(&self) -> usize {
         let bars = if self.chrome { 2 } else { 0 };
         self.height.saturating_sub(bars).max(1)
+    }
+
+    /// The rows of text.
+    fn text_rows(&self) -> usize {
+        self.area_rows().saturating_sub(self.wave_rows()).max(1)
     }
 
     /// A painter for a row of the text area.
@@ -1591,7 +1662,12 @@ impl App {
 
     /// The screen row of row `y` of the text area.
     fn row(&self, y: usize) -> usize {
-        self.top + y + usize::from(self.chrome)
+        self.area_top() + self.wave_rows() + y
+    }
+
+    /// The first screen row between the bars.
+    fn area_top(&self) -> usize {
+        self.top + usize::from(self.chrome)
     }
 
     fn gutter_width(&self) -> usize {
@@ -1715,7 +1791,7 @@ impl App {
 
     /// Whether lines are still being counted, a piece each `tick`.
     pub fn waiting(&self) -> bool {
-        !self.doc.indexed()
+        !self.doc.indexed() || self.wave_filling()
     }
 
     fn invalidate_layout(&mut self) {
@@ -1943,11 +2019,16 @@ impl App {
         let doc = auto_reformat(doc);
         let mut view = View::new(&doc, &self.opts);
         view.entry = place;
+        let sound = source.clone().filter(|_| doc.table.is_some() && view.table.is_some());
         if self.chrome
             && let Some(origin) = source.filter(is_image)
         {
             view.image_tried = true;
             view.image = self.picture_from(&entry.name, origin);
+        }
+        view.wave_tried = true;
+        if let Some(origin) = sound {
+            view.wave = crate::waveform::Waveform::start(origin, u64::MAX);
         }
         let outer = (std::mem::replace(&mut self.doc, doc), std::mem::replace(&mut self.view, view));
         self.stack.push(outer);
@@ -2043,22 +2124,28 @@ impl App {
             },
         };
         let old_doc = std::mem::replace(&mut self.doc, doc);
-        let old_view = std::mem::replace(&mut self.view, view);
+        let mut old_view = std::mem::replace(&mut self.view, view);
+        if old_view.wave.as_ref().is_some_and(crate::waveform::Waveform::decoding) {
+            // Not worth decoding unseen: it starts again on coming back.
+            (old_view.wave, old_view.wave_tried) = (None, false);
+        }
         self.slots[self.cur].parked = Some((old_doc, old_view));
         self.cur = idx;
         self.invalidate_layout();
         self.flash(format!("File {} of {}: {}", idx + 1, self.slots.len(), self.doc.name));
         self.show_note();
         self.attach_image();
+        self.attach_wave();
     }
 
     /// Called periodically; reloads the file in follow mode.
     pub fn tick(&mut self) -> bool {
         // Count more lines while there's nothing else to do.
-        let counting = !self.doc.indexed();
+        let mut counting = !self.doc.indexed();
         if counting {
             self.doc.index_for(std::time::Duration::from_millis(15));
         }
+        counting |= self.tick_wave();
         if !self.opts.follow {
             return counting;
         }
@@ -2774,6 +2861,7 @@ impl App {
             _ if self.picture_on() && !matches!(self.mode, Mode::Help { .. } | Mode::Info { .. }) => self.draw_picture(out)?,
             _ => {
                 crate::picture::hide(out)?;
+                self.draw_wave(out)?;
                 self.draw_text_area(out)?;
             }
         }
@@ -3059,14 +3147,14 @@ impl App {
 
     /// The theme picker, over the bottom of the text, while it's open.
     fn draw_themes(&mut self, out: &mut impl Write) -> io::Result<()> {
-        let rows = self.text_rows();
+        let (rows, last) = (self.text_rows(), self.area_rows());
         let highlighted = self.view.hl.is_some() && !self.view.hex && self.view.table.is_none() && !self.view.ansi;
         let note = if highlighted { "" } else { "  (this view isn't highlighted)" };
         let (width, theme) = (self.width, &self.theme);
         let Mode::Themes(p) = &mut self.mode else { return Ok(()) };
         let height = p.height(rows);
-        // Text rows are screen rows 1..=rows.
-        p.draw(out, rows + 1 - height, height, width, theme, note)
+        // The text's last row is the one above the bottom bar.
+        p.draw(out, last + 1 - height, height, width, theme, note)
     }
 
     fn draw_status(&self, out: &mut impl Write) -> io::Result<()> {
@@ -3413,6 +3501,109 @@ fn mime_type(head: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The waveform's and the table's rows on an 80 × 24 screen, once the
+    /// waveform is done.
+    fn wave_screen(app: &mut App) -> vt100::Parser {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.waiting() {
+            assert!(std::time::Instant::now() < give_up, "still decoding");
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut out = Vec::new();
+        app.draw(&mut out).unwrap();
+        render(&out, 80, 24)
+    }
+
+    #[test]
+    fn sounds_show_their_waveform_above_their_metadata() {
+        let dir = std::env::temp_dir().join(format!("lyst-app-wave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Half silence, half a square wave at full scale.
+        let samples: Vec<i16> = (0..8000).map(|i| if i < 4000 { 0 } else if i / 10 % 2 == 0 { i16::MAX } else { i16::MIN }).collect();
+        let path = dir.join("half.wav");
+        std::fs::write(&path, crate::waveform::wav(&samples, 1)).unwrap();
+        let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/people.csv");
+        let sources = vec![Source::Path(path.clone()), Source::Path(other)];
+        let doc = sources[0].load().unwrap();
+        let mut app = App::new(sources, 0, doc, opts());
+        app.resize(80, 24);
+        app.truecolor = true;
+
+        // 22 rows between the bars: 7 of waveform, a blank one, the table.
+        let s = wave_screen(&mut app);
+        let line = |s: &vt100::Parser, y: u16| s.screen().contents_between(y, 0, y, 80);
+        assert_eq!(line(&s, 1).trim(), "▀".repeat(40));
+        assert_eq!(s.screen().cell(1, 60).unwrap().fgcolor(), vt100::Color::Rgb(230, 60, 50));
+        assert!(line(&s, 1).starts_with(&" ".repeat(40)));
+        // Silence is a line across the middle.
+        assert!(line(&s, 4).starts_with(&"▀".repeat(40)), "{}", line(&s, 4));
+        assert!(line(&s, 8).trim().is_empty());
+        assert!(line(&s, 9).starts_with("Section"));
+        assert_eq!(app.text_rows(), 14);
+
+        // Filtering the table keeps it, and so does showing all again.
+        assert!(app.set_ops(vec![Op::Sort { col: 1, desc: false }]));
+        let s = wave_screen(&mut app);
+        assert!(line(&s, 1).contains('▀') && line(&s, 9).starts_with("Section"));
+        assert!(app.set_ops(Vec::new()));
+        assert!(line(&wave_screen(&mut app), 1).contains('▀'));
+
+        // Not over the hex dump, the help, or another file.
+        app.on_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE));
+        assert!(!line(&wave_screen(&mut app), 1).contains('▀') && app.text_rows() == 22);
+        app.on_key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(!line(&wave_screen(&mut app), 1).contains('▀') && app.text_rows() == 22);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+        assert!(!line(&wave_screen(&mut app), 1).contains('▀'));
+        app.on_key(KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE));
+        assert!(line(&wave_screen(&mut app), 1).contains('▀'));
+
+        // A short window is all table.
+        app.resize(80, 11);
+        assert_eq!((app.wave_rows(), app.text_rows()), (0, 9));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sounds_in_archives_and_damaged_ones() {
+        let dir = std::env::temp_dir().join(format!("lyst-app-wave-tar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sounds.tar");
+        let sound = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/tone.flac")).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(sound.len() as u64);
+        h.set_cksum();
+        tar.append_data(&mut h, "tone.flac", &sound[..]).unwrap();
+        std::fs::write(&path, tar.into_inner().unwrap()).unwrap();
+        let source = Source::Path(path);
+        let doc = source.load().unwrap();
+        let mut app = App::new(vec![source], 0, doc, opts());
+        app.resize(80, 24);
+        assert!(app.view.wave.is_none());
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.doc.name.ends_with("/tone.flac"), "{}", app.doc.name);
+        assert!(wave_screen(&mut app).screen().contents_between(1, 0, 7, 80).contains('▀'));
+
+        // Metadata that reads but sound that doesn't: the table alone.
+        let path = dir.join("cut.flac");
+        std::fs::write(&path, &sound[..sound.len().min(4000) / 2]).unwrap();
+        let source = Source::Path(path);
+        if let Ok(doc) = source.load()
+            && doc.table.is_some()
+        {
+            let mut app = App::new(vec![source], 0, doc, opts());
+            app.resize(80, 24);
+            let s = wave_screen(&mut app);
+            let top = s.screen().contents_between(1, 0, 1, 80);
+            assert_eq!(app.wave_rows() == 0, top.starts_with("Section"), "{top}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn images_open_as_a_picture_and_i_shows_their_metadata() {

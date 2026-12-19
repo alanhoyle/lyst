@@ -87,6 +87,13 @@ pub struct Preview {
     pub content: Content,
 }
 
+impl Content {
+    /// The viewer of a sound file whose waveform is still filling in.
+    pub fn filling(&self) -> bool {
+        matches!(self, Content::View(app) if app.wave_filling())
+    }
+}
+
 /// A file's size and modification time.
 pub type Stamp = (Option<u64>, Option<std::time::SystemTime>);
 

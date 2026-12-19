@@ -1,7 +1,7 @@
 # Plan: play sound files, and show their waveform
 
-Status: **step 1 (the dependencies) is done,** apart from its first CI run
-(December 2026). Nothing uses them yet.
+Status: **steps 1 (the dependencies) and 2 (the waveform) are done**
+(December 2026).
 
 ## Problem
 
@@ -196,9 +196,11 @@ Each step gets its own commit:
    - CI on all four jobs
    - the size measured
    - the ALSA loading question answered
-2. **The waveform:** decoding to peak and RMS blocks on a background
+2. **The waveform (done,** in `src/waveform.rs`**):** decoding to peak and RMS blocks on a background
    thread, drawn with half blocks above the table, in the viewer and the
-   preview. `samples/tone.mp3` and `tone.flac` show it.
+   preview. `samples/tone.mp3` and `tone.flac` show it, though only as a
+   thin line: they're steady tones at an eighth of full scale. An hour of
+   FLAC takes about 3.5 s on an Apple silicon Mac.
 3. **Playback:** the local checks, play/pause, seek, stop on leaving, the
    status bar, and the messages when it can't play.
 4. **Optional views:** the tap and ring buffer, the FFT (realfft), the

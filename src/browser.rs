@@ -1130,6 +1130,11 @@ impl Browser {
         if self.poll_preview() {
             return true;
         }
+        if let Some(crate::preview::Content::View(app)) = self.pane.as_mut().map(|p| &mut p.content)
+            && app.tick_wave()
+        {
+            return true;
+        }
         if let Some(f) = &self.find
             && f.walking
             && (f.walk.count() != f.seen || f.walk.done())
@@ -1392,7 +1397,7 @@ impl Browser {
 
     /// Whether a preview is being waited for, so the caller checks back soon.
     pub fn waiting(&self) -> bool {
-        self.pane_area().is_some() && self.loader.asked().is_some()
+        self.pane_area().is_some() && (self.loader.asked().is_some() || self.pane.as_ref().is_some_and(|p| p.content.filling()))
     }
 
     /// Takes the preview asked for once it's read. True if the pane
@@ -1450,7 +1455,8 @@ impl Browser {
         let stamp = e.stamp();
         if !self.pane.as_ref().is_some_and(|p| p.path == path) {
             // Keep the one shown, and show this one if it's kept.
-            if let Some(old) = self.pane.take() {
+            // (a waveform isn't worth decoding unseen: it's read again).
+            if let Some(old) = self.pane.take_if(|p| !p.content.filling()) {
                 self.cache.push_front(old);
                 self.cache.truncate(PREVIEWS_KEPT);
             }
@@ -2375,6 +2381,24 @@ mod tests {
         // F5 forgets them.
         b.refresh();
         assert!(b.cache.is_empty() && b.pane.is_none());
+    }
+
+    #[test]
+    fn sounds_preview_as_their_waveform_over_their_metadata() {
+        let dir = std::env::temp_dir().join(format!("lyst-browser-preview-wave-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/tone.mp3"), dir.join("tone.mp3")).unwrap();
+        let mut b = Browser::new(&dir, false, Prefs::new(false).previewing(true)).unwrap();
+        b.set_options(crate::app::test_options());
+        let f = frame(&mut b, 120, 24);
+        let x = pane_x(&b) + 1;
+        // 21 rows: 7 of waveform (a quiet tone, so only the middle one is
+        // filled), a blank row, then the table.
+        assert!(f.screen().contents_between(5, x, 5, 120).trim().chars().all(|c| c == '▀'));
+        assert!(f.screen().contents_between(5, x, 5, 120).contains('▀'));
+        assert!(f.screen().contents_between(10, x, 10, 120).starts_with("Section"), "{}", f.screen().contents());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -106,7 +106,7 @@ impl Origin {
     }
 
     /// A reader that owns what it reads, for readers that keep it.
-    fn owned_reader(&self) -> io::Result<Box<dyn ReadSeek>> {
+    pub(crate) fn owned_reader(&self) -> io::Result<Box<dyn ReadSeek>> {
         Ok(match self {
             Origin::File { path, start, len } => Box::new(BufReader::new(Window::new(File::open(path)?, *start, *len)?)),
             Origin::Bytes(b) => Box::new(Cursor::new(b.clone())),

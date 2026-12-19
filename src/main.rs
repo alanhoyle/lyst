@@ -29,6 +29,7 @@ mod table;
 mod themepick;
 mod usage;
 mod ui;
+mod waveform;
 
 use app::{App, Options, Source};
 use clap::Parser;

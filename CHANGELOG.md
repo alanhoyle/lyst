@@ -3,6 +3,13 @@
 What changed for people using lyst, newest first. Work on tests, builds and
 plans is left out. The [reference](docs/reference.md) has the details.
 
+## Unreleased
+
+### Fixed
+
+- Images show in kitty when it was started from iTerm2 or another terminal with
+  iTerm2's image protocol.
+
 ## [0.10.0] - 2026-12-19
 
 ### Added

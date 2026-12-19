@@ -181,7 +181,13 @@ pub fn graphics() -> Option<Graphics> {
 /// Whether the terminal is one that shows iTerm2's inline images, going by
 /// what it says it is. ssh can pass `LC_TERMINAL` on, but not
 /// `TERM_PROGRAM`. Konsole sets neither, only a variable of its own.
+///
+/// kitty and Ghostty don't show them, but started from one that does, they
+/// can inherit its name. `TERM` is always their own.
 fn speaks_iterm(var: impl Fn(&str) -> Option<String>) -> bool {
+    if var("TERM").is_some_and(|t| t.contains("kitty") || t.contains("ghostty")) {
+        return false;
+    }
     let named =
         |name, known: &[&str]| var(name).is_some_and(|v| known.iter().any(|k| v.contains(k)));
     named(
@@ -569,6 +575,17 @@ mod tests {
         assert!(speaks("LC_TERMINAL", "iTerm2") && speaks("KONSOLE_VERSION", "230804"));
         assert!(!speaks("TERM_PROGRAM", "Apple_Terminal") && !speaks("TERM_PROGRAM", "vscode"));
         assert!(!speaks("KONSOLE_VERSION", "") && !speaks("TERM", "iTerm"));
+        // Started from iTerm2, each has its name as well.
+        let from_iterm = |term: &str| {
+            speaks_iterm(|n| match n {
+                "TERM" => Some(term.to_string()),
+                "TERM_PROGRAM" => Some("iTerm.app".to_string()),
+                "LC_TERMINAL" => Some("iTerm2".to_string()),
+                _ => None,
+            })
+        };
+        assert!(!from_iterm("xterm-kitty") && !from_iterm("xterm-ghostty"));
+        assert!(from_iterm("xterm-256color"));
     }
 
     #[cfg(unix)]

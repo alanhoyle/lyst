@@ -1,7 +1,7 @@
 # Plan: play sound files, and show their waveform
 
-Status: **all five steps are done** (December 2026). What's left is trying
-playback by hand on Windows, and on Linux built with sound.
+Status: **done** (December 2026). Playback was also tried by hand on macOS,
+Windows, and Linux built with sound (ChromeOS's Crostini).
 
 ## Problem
 

@@ -1,7 +1,7 @@
 # Plan: play sound files, and show their waveform
 
-Status: **steps 1 (the dependencies) and 2 (the waveform) are done**
-(December 2026).
+Status: **steps 1 (the dependencies), 2 (the waveform) and 3 (playback) are
+done** (December 2026), but for trying playback by hand on Windows.
 
 ## Problem
 
@@ -142,8 +142,8 @@ table, where an image's picture would be:
     left out of the preview pane, which doesn't play.
   - With the mouse off (`F9` or `--no-mouse`) they're hidden, as clicks
     don't reach lyst. The keys work either way.
-- **The status bar** shows `▶ 1:23 / 4:05` while playing, `⏸` when
-  paused.
+- **The status bar** shows `▶ 1:23 / 4:05` while playing, and
+  `Paused 1:23 / 4:05` when paused.
 - **`Tab` while playing** cycles the view: waveform → spectrogram →
   analyzer → waveform. The one in use when playback stops is the one
   shown next time, and Ctrl-S saves it as the default.
@@ -216,8 +216,14 @@ Each step gets its own commit:
    preview. `samples/tone.mp3` and `tone.flac` show it, though only as a
    thin line: they're steady tones at an eighth of full scale. An hour of
    FLAC takes about 3.5 s on an Apple silicon Mac.
-3. **Playback:** the local checks, play/pause, seek, the buttons, stop on
-   leaving, the status bar, and the messages when it can't play.
+3. **Playback (done,** in `src/sound.rs`**):** the local checks, play/pause,
+   seek, the buttons, stop on leaving, the status bar, and the messages when
+   it can't play.
+   - The device and decoder are on their own thread, as rodio's seek waits
+     for the device, which may have been unplugged.
+   - Seeking past the end finishes the sound; FLAC's decoder fails if
+     asked to.
+   - About 1% of a CPU while playing, on an Apple silicon Mac.
 4. **Optional views:** the tap and ring buffer, the FFT (realfft), the
    spectrogram and the analyzer, `Tab`, and their settings.
 5. **Docs:** the help text, a "Sound" part in `docs/reference.md`'s media
@@ -243,7 +249,9 @@ Each step gets its own commit:
   with the mouse off.
 - **Playback:** CI has no sound device, so the player sits behind a small
   trait, and tests use a fake one that records play, pause, seek and stop.
-  Real playback is checked by hand on macOS, and once on Windows.
+  Real playback is checked by hand on macOS, and once on Windows:
+  `LYST_SOUNDS=dir cargo test real_sounds -- --ignored` plays, pauses and
+  seeks in each file of a folder of 20-second sounds.
 
 ## Risks
 

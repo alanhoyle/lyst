@@ -25,6 +25,7 @@ mod reformat;
 mod rtf;
 mod search;
 mod settings;
+mod sound;
 mod table;
 mod themepick;
 mod usage;
@@ -415,6 +416,7 @@ fn run(app: &mut Ui) -> io::Result<()> {
 fn enter_terminal(mouse: bool) -> io::Result<()> {
     terminal::enable_raw_mode()?;
     picture::allow_graphics();
+    sound::allow();
     picture::screen_changed();
     preprocess::set_feedback(preprocess::Feedback::Screen);
     execute!(io::stdout(), terminal::EnterAlternateScreen, terminal::DisableLineWrap, cursor::Hide)?;

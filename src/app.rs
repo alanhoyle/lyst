@@ -81,6 +81,13 @@ ARCHIVES, DATA AND COMPRESSED FILES
   PgDn / PgUp on a picture  the next or previous file (a comic's page)
   X or Esc                  back to the listing
 
+SOUND (MP3, FLAC, WAV, Ogg Vorbis, AAC), where lyst runs on this computer
+  Space                     play or pause
+  Left / Right              back or on 5 seconds (Shift: 30), once playing
+  Home                      back to the start, once playing
+  Click a button            the same: « 5s, Play or Pause, 5s »
+  Leaving the file stops it.
+
 MARKS AND FILES
   m <letter>                set a mark at the top line
   ' <letter>                jump to a mark
@@ -807,7 +814,36 @@ pub struct App {
     stack: Vec<(Document, View)>,
     /// When and where the left button last went down, for double-clicks.
     last_click: Option<(std::time::Instant, usize)>,
+    speaker: crate::sound::Speaker,
+    /// Whether the sound file shown can be played, or why not, as of the
+    /// last time that was checked.
+    playable: crate::sound::Check,
+    /// The sound file shown, while it's playing or paused.
+    playing: Option<Playing>,
+    /// Whether the terminal reports clicks, so there's a use for buttons.
+    pub mouse: bool,
 }
+
+/// A sound being played.
+struct Playing {
+    player: Box<dyn crate::sound::Player>,
+    paused: bool,
+    /// Where it was when last drawn: the second and the playhead's column.
+    shown: (u64, usize),
+}
+
+/// A button under a sound's waveform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Rewind,
+    Play,
+    Forward,
+}
+
+/// How far Left and Right and the buttons move in a sound, in seconds, and
+/// with Shift.
+const SEEK: i64 = 5;
+const SEEK_FAR: i64 = 30;
 
 impl App {
     pub fn new(sources: Vec<Source>, first: usize, doc: Document, opts: Options) -> Self {
@@ -851,6 +887,10 @@ impl App {
             clipboard: None,
             stack: Vec::new(),
             last_click: None,
+            speaker: crate::sound::Speaker::system(),
+            playable: Err(""),
+            playing: None,
+            mouse: false,
         };
         app.view = app.fresh_view();
         app.attach_image();
@@ -998,33 +1038,178 @@ impl App {
         let Some(path) = self.current_path().filter(|p| p.is_file()) else { return };
         let max = if self.chrome { u64::MAX } else { crate::waveform::PREVIEW_MAX };
         self.view.wave = crate::archive::Origin::file(path).ok().and_then(|o| crate::waveform::Waveform::start(o, max));
+        self.check_sound();
     }
 
-    /// The rows the waveform takes at the top of the text area, with the
-    /// blank one under it. None over a hex dump or a page of help.
-    fn wave_rows(&self) -> usize {
-        let shown = !self.view.hex
-            && !matches!(self.mode, Mode::Help { .. } | Mode::Info { .. })
-            && self.view.wave.as_ref().is_some_and(|w| !w.failed());
-        match crate::waveform::rows_for(self.width, self.area_rows()) {
-            n if shown && n > 0 => n + 1,
-            _ => 0,
+    /// Finds out whether a sound file being viewed can be played.
+    fn check_sound(&mut self) {
+        if self.chrome && self.view.wave.is_some() {
+            self.playable = self.speaker.check();
         }
     }
 
-    /// The waveform, above the table.
-    fn draw_wave(&self, out: &mut impl Write) -> io::Result<()> {
+    /// Whether this is a sound file that decodes, not shown as a hex dump.
+    fn sound_on(&self) -> bool {
+        !self.view.hex && self.view.wave.as_ref().is_some_and(|w| !w.failed())
+    }
+
+    /// The rows the waveform takes at the top of the text area, with the
+    /// one under it, which has the buttons or is blank. A window too short
+    /// for the waveform still gets the buttons. None over a page of help.
+    fn wave_rows(&self) -> usize {
+        if !self.sound_on() || matches!(self.mode, Mode::Help { .. } | Mode::Info { .. }) {
+            return 0;
+        }
+        match crate::waveform::rows_for(self.width, self.area_rows()) {
+            0 => usize::from(!self.buttons().is_empty()),
+            n => n + 1,
+        }
+    }
+
+    /// The buttons under the waveform: each one's first column and label.
+    /// None where lyst can't play or be clicked.
+    fn buttons(&self) -> Vec<(usize, Button, &'static str)> {
+        const GAP: usize = 2;
+        // Both labels are as wide, so nothing moves.
+        let play = if self.playing.as_ref().is_some_and(|p| !p.paused) { "[ || Pause ]" } else { "[  ▶ Play  ]" };
+        let all = [(Button::Rewind, "[ « 5s ]"), (Button::Play, play), (Button::Forward, "[ 5s » ]")];
+        let width = all.iter().map(|(_, l)| l.width() + GAP).sum::<usize>() - GAP;
+        if !self.chrome || !self.mouse || self.playable.is_err() || self.width < width || self.area_rows() < 3 {
+            return Vec::new();
+        }
+        let mut x = (self.width - width) / 2;
+        all.into_iter()
+            .map(|(b, label)| {
+                let at = x;
+                x += label.width() + GAP;
+                (at, b, label)
+            })
+            .collect()
+    }
+
+    /// The waveform and the buttons, above the table.
+    fn draw_wave(&mut self, out: &mut impl Write) -> io::Result<()> {
         let rows = self.wave_rows();
-        let Some(w) = self.view.wave.as_ref().filter(|_| rows > 0) else { return Ok(()) };
-        let picture = w.picture(self.width, rows - 1);
+        if rows == 0 {
+            return Ok(());
+        }
+        let at = self.play_place();
+        if let (Some(p), Some(at)) = (&mut self.playing, at) {
+            p.shown = at;
+        }
+        let Some(w) = &self.view.wave else { return Ok(()) };
+        let picture = w.picture(self.width, rows - 1, at.map(|(_, x)| x));
         for y in 0..rows {
             let mut p = self.painter();
             if let Some(row) = picture.get(y) {
                 crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
+            } else {
+                for (x, _, label) in self.buttons() {
+                    p.text(self.theme.text, &" ".repeat(x - p.col));
+                    p.text(self.theme.status, label);
+                }
             }
             p.finish(out, self.area_top() + y, self.theme.text)?;
         }
         Ok(())
+    }
+
+    /// Where the sound being played is: the second, and the waveform's
+    /// column.
+    fn play_place(&self) -> Option<(u64, usize)> {
+        let (p, w) = (self.playing.as_ref()?, self.view.wave.as_ref()?);
+        let (pos, total) = (p.player.status().pos, w.duration());
+        let part = pos.as_secs_f64() / total.as_secs_f64().max(0.001);
+        Some((pos.as_secs(), ((part * self.width as f64) as usize).min(self.width.saturating_sub(1))))
+    }
+
+    /// The sound shown, ready to play or playing; opens it, paused at its
+    /// start, if it isn't yet. Says why if it can't be played.
+    fn player(&mut self) -> Option<&mut Playing> {
+        if self.playing.is_none() {
+            let origin = self.view.wave.as_ref()?.origin().clone();
+            // A device may have been plugged in, or out, since.
+            self.playable = self.speaker.check();
+            match self.playable.and_then(|()| self.speaker.open(origin)) {
+                Ok(player) => self.playing = Some(Playing { player, paused: true, shown: (0, 0) }),
+                Err(e) => self.error(e),
+            }
+        }
+        self.playing.as_mut()
+    }
+
+    /// Space, or the middle button: plays the sound, or pauses it.
+    fn play_or_pause(&mut self) {
+        let Some(p) = self.player() else { return };
+        p.paused = !p.paused;
+        if p.paused { p.player.pause() } else { p.player.play() }
+    }
+
+    /// Moves `by` seconds in the sound. Past its end, it's over (decoders
+    /// differ in what they make of that, so they aren't asked).
+    fn seek_by(&mut self, by: i64) {
+        let end = self.view.wave.as_ref().map(crate::waveform::Waveform::duration).unwrap_or_default();
+        let Some(p) = self.player() else { return };
+        let (pos, step) = (p.player.status().pos, std::time::Duration::from_secs(by.unsigned_abs()));
+        match pos + step {
+            _ if by < 0 => p.player.seek(pos.saturating_sub(step)),
+            to if to < end => p.player.seek(to),
+            _ => self.playing = None,
+        }
+    }
+
+    fn press(&mut self, b: Button, far: bool) {
+        let step = if far { SEEK_FAR } else { SEEK };
+        match b {
+            Button::Rewind => self.seek_by(-step),
+            Button::Play => self.play_or_pause(),
+            Button::Forward => self.seek_by(step),
+        }
+    }
+
+    /// The button at a place on the screen.
+    fn button_at(&self, col: usize, row: usize) -> Option<Button> {
+        let rows = self.wave_rows();
+        if rows == 0 || row + 1 != self.area_top() + rows {
+            return None;
+        }
+        self.buttons().into_iter().find(|(x, _, label)| (*x..x + label.width()).contains(&col)).map(|(_, b, _)| b)
+    }
+
+    /// The keys that play a sound file. Returns false for keys it leaves to
+    /// the usual handling: Left, Right and Home are its own only while it's
+    /// playing or paused.
+    fn sound_key(&mut self, k: &KeyEvent) -> bool {
+        if !self.sound_on() {
+            return false;
+        }
+        let far = k.modifiers.contains(KeyModifiers::SHIFT);
+        match k.code {
+            KeyCode::Char(' ') => self.press(Button::Play, false),
+            KeyCode::Left if self.playing.is_some() => self.press(Button::Rewind, far),
+            KeyCode::Right if self.playing.is_some() => self.press(Button::Forward, far),
+            KeyCode::Home if self.playing.is_some() => {
+                if let Some(p) = &mut self.playing {
+                    p.player.seek(std::time::Duration::ZERO);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Follows the sound being played. True if the screen should change.
+    fn tick_sound(&mut self) -> bool {
+        let Some(p) = &self.playing else { return false };
+        let status = p.player.status();
+        if status.error.is_some() || status.ended {
+            self.playing = None;
+            if let Some(e) = status.error {
+                self.error(format!("Can't play it: {e}"));
+            }
+            return true;
+        }
+        self.play_place().is_some_and(|at| at != p.shown)
     }
 
     /// Whether the waveform is still filling in.
@@ -1228,6 +1413,7 @@ impl App {
             Ok(doc) => {
                 self.view = View::new(&doc, &self.opts);
                 self.doc = doc;
+                self.playing = None;
                 self.attach_image();
                 self.attach_wave();
                 self.invalidate_layout();
@@ -1791,7 +1977,7 @@ impl App {
 
     /// Whether lines are still being counted, a piece each `tick`.
     pub fn waiting(&self) -> bool {
-        !self.doc.indexed() || self.wave_filling()
+        !self.doc.indexed() || self.wave_filling() || self.playing.is_some()
     }
 
     fn invalidate_layout(&mut self) {
@@ -2032,6 +2218,7 @@ impl App {
         }
         let outer = (std::mem::replace(&mut self.doc, doc), std::mem::replace(&mut self.view, view));
         self.stack.push(outer);
+        self.check_sound();
         self.invalidate_layout();
         if self.view.hex && !self.opts.hex {
             self.flash(format!("Binary file: showing hex (H to toggle) · X returns to the {noun}"));
@@ -2095,6 +2282,7 @@ impl App {
         let Some((doc, view)) = self.stack.pop() else { return false };
         self.doc = doc;
         self.view = view;
+        self.playing = None;
         self.invalidate_layout();
         true
     }
@@ -2125,6 +2313,7 @@ impl App {
         };
         let old_doc = std::mem::replace(&mut self.doc, doc);
         let mut old_view = std::mem::replace(&mut self.view, view);
+        self.playing = None;
         if old_view.wave.as_ref().is_some_and(crate::waveform::Waveform::decoding) {
             // Not worth decoding unseen: it starts again on coming back.
             (old_view.wave, old_view.wave_tried) = (None, false);
@@ -2146,6 +2335,7 @@ impl App {
             self.doc.index_for(std::time::Duration::from_millis(15));
         }
         counting |= self.tick_wave();
+        counting |= self.tick_sound();
         if !self.opts.follow {
             return counting;
         }
@@ -2418,7 +2608,7 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let page = self.text_rows().saturating_sub(1).max(1);
-        if !ctrl && self.listing_key(k.code, page) {
+        if !ctrl && (self.listing_key(k.code, page) || self.sound_key(&k)) {
             return;
         }
         if matches!(k.code, KeyCode::Esc | KeyCode::Char('x' | 'X')) && self.leave_member() {
@@ -2607,7 +2797,10 @@ impl App {
             MouseEventKind::ScrollUp => self.scroll_up(3),
             MouseEventKind::Down(MouseButton::Left) => {
                 self.message = None;
-                self.click_row(m.row as usize);
+                match self.button_at(m.column as usize, m.row as usize) {
+                    Some(b) => self.press(b, m.modifiers.contains(KeyModifiers::SHIFT)),
+                    None => self.click_row(m.row as usize),
+                }
             }
             _ => return false,
         }
@@ -3237,6 +3430,14 @@ impl App {
             };
             format!("Line {} of {count}  {col}{pct:>3}%  {} ", self.view.top_line + 1, flags.join(" "))
         };
+        let right = match (&self.playing, &self.view.wave, &self.mode) {
+            (Some(p), Some(w), Mode::Normal | Mode::Prompt { .. } | Mode::Mark { .. }) => {
+                let clock = crate::sound::clock;
+                let state = if p.paused { "Paused" } else { "▶" };
+                format!("{state} {} / {}  {right}", clock(p.player.status().pos), clock(w.duration()))
+            }
+            _ => right,
+        };
         let mut left = format!(" {}", self.doc.name);
         if self.slots.len() > 1 {
             left.push_str(&format!("  [{}/{}]", self.cur + 1, self.slots.len()));
@@ -3293,6 +3494,12 @@ impl App {
                     " h Help  I Details  O Open in an app  X Exit"
                 },
             ),
+            None if self.sound_on() && self.playing.is_some() => {
+                p.text(self.theme.hint, " h Help  Space Play/Pause  ←/→ 5 s (Shift: 30 s)  Home Start  X Exit")
+            }
+            None if self.sound_on() && self.playable.is_ok() => {
+                p.text(self.theme.hint, " h Help  Space Play  & Filter  < > Sort  D Text  O Open in an app  X Exit")
+            }
             None if self.view.row.is_some() && !self.view.hex => p.text(
                 self.theme.hint,
                 if self.stack.is_empty() {
@@ -3566,6 +3773,175 @@ mod tests {
         app.resize(80, 11);
         assert_eq!((app.wave_rows(), app.text_rows()), (0, 9));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A player that only writes down what it's told, and is where the test
+    /// says it is.
+    #[derive(Clone, Default)]
+    struct FakePlayer {
+        told: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        status: std::rc::Rc<std::cell::RefCell<crate::sound::Status>>,
+    }
+
+    impl crate::sound::Player for FakePlayer {
+        fn play(&mut self) {
+            self.told.borrow_mut().push("play".into());
+        }
+        fn pause(&mut self) {
+            self.told.borrow_mut().push("pause".into());
+        }
+        fn seek(&mut self, to: std::time::Duration) {
+            self.told.borrow_mut().push(format!("seek {}", to.as_secs()));
+            self.status.borrow_mut().pos = to;
+        }
+        fn status(&self) -> crate::sound::Status {
+            self.status.borrow().clone()
+        }
+    }
+
+    /// A viewer of a 100-second sound (and of a CSV file after it) that
+    /// plays on a fake speaker, its waveform done.
+    fn sound_app(tag: &str, check: crate::sound::Check) -> (App, FakePlayer) {
+        let dir = std::env::temp_dir().join(format!("lyst-app-sound-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long.wav");
+        std::fs::write(&path, crate::waveform::wav(&vec![8000; 800_000], 1)).unwrap();
+        let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("samples/people.csv");
+        let sources = vec![Source::Path(path), Source::Path(other)];
+        let doc = sources[0].load().unwrap();
+        let mut app = App::new(sources, 0, doc, opts());
+        let fake = FakePlayer::default();
+        let f = fake.clone();
+        app.speaker = crate::sound::Speaker::fake(check, move |_| Box::new(f.clone()));
+        app.check_sound();
+        app.mouse = true;
+        app.truecolor = true;
+        app.resize(80, 24);
+        wave_screen(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+        (app, fake)
+    }
+
+    fn sound_screen(app: &mut App) -> vt100::Parser {
+        let mut out = Vec::new();
+        app.draw(&mut out).unwrap();
+        render(&out, 80, 24)
+    }
+
+    #[test]
+    fn sounds_play_by_key() {
+        let (mut app, fake) = sound_app("keys", Ok(()));
+        let told = || std::mem::take(&mut *fake.told.borrow_mut());
+        let press = |app: &mut App, code, m| app.on_key(KeyEvent::new(code, m));
+        let none = KeyModifiers::NONE;
+        // Not playing: the arrows select a column as usual.
+        press(&mut app, KeyCode::Right, none);
+        assert!(told().is_empty() && app.view.table.as_ref().unwrap().cursor == 1);
+
+        press(&mut app, KeyCode::Char(' '), none);
+        assert_eq!(told(), ["play"]);
+        fake.status.borrow_mut().pos = std::time::Duration::from_secs(50);
+        assert!(app.waiting() && app.tick(), "the playhead moved");
+        let s = sound_screen(&mut app);
+        assert!(s.screen().contents_between(0, 0, 0, 80).contains("▶ 0:50 / 1:40"), "{}", s.screen().contents());
+        // The playhead, halfway across the waveform, from top to bottom.
+        for y in 1..=7 {
+            assert_eq!(s.screen().cell(y, 40).unwrap().fgcolor(), vt100::Color::Rgb(240, 190, 60));
+        }
+        assert!(!app.tick(), "nothing new to draw");
+
+        press(&mut app, KeyCode::Right, none);
+        press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+        press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+        press(&mut app, KeyCode::Home, none);
+        assert_eq!(told(), ["seek 55", "seek 25", "seek 0", "seek 0"]);
+        assert_eq!(app.view.table.as_ref().unwrap().cursor, 1);
+        fake.status.borrow_mut().pos = std::time::Duration::from_secs(94);
+        press(&mut app, KeyCode::Right, none);
+        press(&mut app, KeyCode::Char(' '), none);
+        assert_eq!(told(), ["seek 99", "pause"]);
+        assert!(sound_screen(&mut app).screen().contents_between(0, 0, 0, 80).contains("Paused 1:39 / 1:40"));
+        // On past the end is the end.
+        press(&mut app, KeyCode::Right, none);
+        assert!(told().is_empty() && app.playing.is_none());
+        press(&mut app, KeyCode::Char(' '), none);
+        assert_eq!(told(), ["play"]);
+
+        // It ends, and can be played again.
+        fake.status.borrow_mut().ended = true;
+        assert!(app.tick() && app.playing.is_none());
+        *fake.status.borrow_mut() = Default::default();
+        press(&mut app, KeyCode::Char(' '), none);
+        assert_eq!(told(), ["play"]);
+        // Leaving the file stops it.
+        press(&mut app, KeyCode::Char(']'), none);
+        assert!(app.playing.is_none());
+        press(&mut app, KeyCode::Char('['), none);
+        press(&mut app, KeyCode::Char(' '), none);
+        fake.status.borrow_mut().error = Some("the device went away".into());
+        assert!(app.tick() && app.playing.is_none());
+        assert_eq!(app.message.as_ref().unwrap().0, "Can't play it: the device went away");
+    }
+
+    #[test]
+    fn sounds_play_by_button() {
+        let (mut app, fake) = sound_app("buttons", Ok(()));
+        let told = || std::mem::take(&mut *fake.told.borrow_mut());
+        let click = |app: &mut App, column: u16, row: u16, modifiers| {
+            app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers })
+        };
+        let none = KeyModifiers::NONE;
+        let row = |app: &mut App| sound_screen(app).screen().contents_between(8, 0, 8, 80);
+        let line = row(&mut app);
+        assert_eq!(line.trim(), "[ « 5s ]  [  ▶ Play  ]  [ 5s » ]");
+        let first = line.chars().position(|c| c == '[').unwrap() as u16;
+        let (rewind, play, forward) = (first, first + 10, first + 24);
+
+        // From the start, both ends of each button, and the gaps.
+        click(&mut app, forward, 8, none);
+        assert_eq!(told(), ["seek 5"]);
+        assert!(app.playing.as_ref().unwrap().paused);
+        click(&mut app, play, 8, none);
+        assert_eq!(told(), ["play"]);
+        assert_eq!(row(&mut app), line.replace(" ▶ Play ", "|| Pause"));
+        click(&mut app, play + 11, 8, none);
+        assert_eq!(told(), ["pause"]);
+        click(&mut app, forward + 7, 8, KeyModifiers::SHIFT);
+        click(&mut app, rewind + 7, 8, none);
+        assert_eq!(told(), ["seek 35", "seek 30"]);
+        for (x, y) in [(rewind - 1, 8), (rewind + 8, 8), (play + 12, 8), (forward + 8, 8), (play, 7), (play, 9)] {
+            click(&mut app, x, y, none);
+        }
+        assert!(told().is_empty());
+
+        // With the mouse off they're gone, but not the waveform.
+        app.mouse = false;
+        assert!(row(&mut app).trim().is_empty());
+        app.mouse = true;
+        // A window too short for the waveform has them at the top.
+        app.resize(80, 11);
+        let mut out = Vec::new();
+        app.draw(&mut out).unwrap();
+        assert!(render(&out, 80, 11).screen().contents_between(1, 0, 1, 80).contains("Play"));
+        click(&mut app, play, 1, none);
+        assert_eq!(told(), ["play"]);
+        app.resize(30, 11);
+        assert_eq!(app.wave_rows(), 0);
+        // Not over the help.
+        app.resize(80, 24);
+        app.mode = Mode::Help { scroll: 0 };
+        assert!(app.button_at(play as usize, 8).is_none());
+    }
+
+    #[test]
+    fn sounds_that_can_not_play_say_why() {
+        let (mut app, fake) = sound_app("barred", Err("this is an SSH session"));
+        let s = sound_screen(&mut app);
+        assert!(s.screen().contents_between(1, 0, 8, 80).contains('▀'));
+        assert!(!s.screen().contents().contains("Play"), "{}", s.screen().contents());
+        app.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert_eq!(app.message, Some(("this is an SSH session".into(), true)));
+        assert!(app.playing.is_none() && fake.told.borrow().is_empty());
     }
 
     #[test]

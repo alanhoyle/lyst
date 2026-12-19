@@ -41,6 +41,7 @@ const REDRAW: Duration = Duration::from_millis(100);
 const RMS: [u8; 3] = [110, 200, 240];
 const PEAK: [u8; 3] = [80, 125, 155];
 const CLIPPED: [u8; 3] = [230, 60, 50];
+const PLAYHEAD: [u8; 3] = [240, 190, 60];
 
 /// How many of the text area's `rows` the waveform takes, leaving most of
 /// them to the table; none in a short or narrow one.
@@ -65,6 +66,8 @@ struct Levels {
     frames: u64,
     /// Frames in the whole file, if it says.
     expected: Option<u64>,
+    /// Frames a second, once known.
+    rate: Option<u32>,
     /// The block being filled: its frames, peak, and each channel's sum of
     /// squares.
     part: (u64, f32, Vec<f64>),
@@ -72,7 +75,7 @@ struct Levels {
 
 impl Levels {
     fn new() -> Levels {
-        Levels { blocks: Vec::new(), size: FIRST_BLOCK, frames: 0, expected: None, part: (0, 0.0, Vec::new()) }
+        Levels { blocks: Vec::new(), size: FIRST_BLOCK, frames: 0, expected: None, rate: None, part: (0, 0.0, Vec::new()) }
     }
 
     /// Adds sound, its `channels` interleaved.
@@ -148,12 +151,24 @@ impl Shared {
     fn done(&self) -> bool {
         self.done.load(Relaxed)
     }
+
+    /// The frames in the whole sound, as far as is known.
+    fn total(&self, levels: &Levels) -> u64 {
+        if self.done() {
+            return levels.frames;
+        }
+        // As the file says, or else judging by how much of it was read.
+        let read = self.pos.load(Relaxed).clamp(1, self.len.max(1));
+        let guess = levels.frames as f64 * self.len.max(1) as f64 / read as f64;
+        levels.expected.unwrap_or(guess as u64).max(levels.frames)
+    }
 }
 
 /// A sound file's waveform, being decoded or done. Dropping it stops the
 /// decoding.
 pub struct Waveform {
     shared: Arc<Shared>,
+    origin: Origin,
     /// What was last drawn: when, and whether it was done then.
     shown: (Instant, bool),
 }
@@ -191,18 +206,31 @@ impl Waveform {
             done: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
         });
-        let s = shared.clone();
+        let (s, from) = (shared.clone(), origin.clone());
         std::thread::Builder::new()
             .name("waveform".into())
             .spawn(move || {
                 // Whatever was decoded before an error is still shown; a
                 // sound that can't be decoded at all has no waveform.
-                let _ = crate::data::contained(|| decode(&origin, ext, &s).map_err(|e| io::Error::other(e.to_string())));
+                let _ = crate::data::contained(|| decode(&from, ext, &s).map_err(|e| io::Error::other(e.to_string())));
                 s.levels().end_block();
                 s.done.store(true, Relaxed);
             })
             .ok()?;
-        Some(Waveform { shared, shown: (Instant::now(), false) })
+        Some(Waveform { shared, origin, shown: (Instant::now(), false) })
+    }
+
+    /// The sound file itself.
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    /// How long the sound is; a guess until it's decoded, if the file
+    /// doesn't say.
+    pub fn duration(&self) -> Duration {
+        let levels = self.shared.levels();
+        let rate = levels.rate.filter(|&r| r > 0).map_or(f64::INFINITY, f64::from);
+        Duration::from_secs_f64(self.shared.total(&levels) as f64 / rate)
     }
 
     /// Whether it's still being decoded.
@@ -232,19 +260,17 @@ impl Waveform {
 
     /// The picture, `cols` × `rows` cells: each column's peak and RMS
     /// level, mirrored about the middle, red where it reaches full scale.
-    /// What isn't decoded yet is left out.
-    pub fn picture(&self, cols: usize, rows: usize) -> Vec<Vec<(Pixel, Pixel)>> {
-        let done = self.shared.done();
+    /// What isn't decoded yet is left out. A line down column `playhead`
+    /// marks where it's playing.
+    pub fn picture(&self, cols: usize, rows: usize, playhead: Option<usize>) -> Vec<Vec<(Pixel, Pixel)>> {
         let levels = self.shared.levels();
-        let total = if done {
-            levels.frames
-        } else {
-            // As the file says, or else judging by how much of it was read.
-            let read = self.shared.pos.load(Relaxed).clamp(1, self.shared.len.max(1));
-            let guess = levels.frames as f64 * self.shared.len.max(1) as f64 / read as f64;
-            levels.expected.unwrap_or(guess as u64).max(levels.frames)
-        };
-        draw(&levels, cols, rows, total)
+        let mut picture = draw(&levels, cols, rows, self.shared.total(&levels));
+        if let Some(x) = playhead {
+            for cell in picture.iter_mut().filter_map(|r| r.get_mut(x)) {
+                *cell = (Some(PLAYHEAD), Some(PLAYHEAD));
+            }
+        }
+        picture
     }
 }
 
@@ -274,7 +300,7 @@ fn draw(levels: &Levels, cols: usize, rows: usize, total: u64) -> Vec<Vec<(Pixel
 
 /// Decodes the sound into `shared`, until its end, an error or a cancel.
 fn decode(origin: &Origin, ext: &str, shared: &Arc<Shared>) -> Result<(), Error> {
-    let source = Source { inner: Mutex::new(origin.owned_reader()?), pos: 0, shared: shared.clone() };
+    let source = Source { inner: Reader::new(origin)?, pos: 0, shared: shared.clone() };
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(ext);
@@ -282,7 +308,10 @@ fn decode(origin: &Origin, ext: &str, shared: &Arc<Shared>) -> Result<(), Error>
     let mut format = probed.format;
     let track = format.default_track().ok_or(Error::Unsupported("no sound track"))?;
     let id = track.id;
-    shared.levels().expected = track.codec_params.n_frames;
+    {
+        let mut levels = shared.levels();
+        (levels.expected, levels.rate) = (track.codec_params.n_frames, track.codec_params.sample_rate);
+    }
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &Default::default())?;
     let mut buffer: Option<SampleBuffer<f32>> = None;
     while !shared.cancel.load(Relaxed) {
@@ -308,23 +337,40 @@ fn decode(origin: &Origin, ext: &str, shared: &Arc<Shared>) -> Result<(), Error>
             b => b.insert(SampleBuffer::new(capacity, spec)),
         };
         buf.copy_interleaved_ref(decoded);
-        shared.levels().add(buf.samples(), channels);
+        let mut levels = shared.levels();
+        levels.rate = Some(spec.rate);
+        levels.add(buf.samples(), channels);
     }
     Ok(())
 }
 
-/// The file as symphonia reads it, noting how far it has got.
-struct Source {
-    /// Only for `Sync`, which symphonia asks for: it's never shared.
-    inner: Mutex<Box<dyn ReadSeek>>,
-    pos: u64,
-    shared: Arc<Shared>,
+/// Reads a sound file for symphonia, which asks for `Sync`: that's all the
+/// mutex is for, as it's never shared.
+pub struct Reader(Mutex<Box<dyn ReadSeek>>);
+
+impl Reader {
+    pub fn new(origin: &Origin) -> io::Result<Reader> {
+        Ok(Reader(Mutex::new(origin.owned_reader()?)))
+    }
 }
 
-impl Source {
-    fn inner(&mut self) -> &mut Box<dyn ReadSeek> {
-        self.inner.get_mut().unwrap_or_else(PoisonError::into_inner)
+impl Read for Reader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.get_mut().unwrap_or_else(PoisonError::into_inner).read(buf)
     }
+}
+
+impl Seek for Reader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.get_mut().unwrap_or_else(PoisonError::into_inner).seek(to)
+    }
+}
+
+/// The file as it's decoded, noting how far that has got.
+struct Source {
+    inner: Reader,
+    pos: u64,
+    shared: Arc<Shared>,
 }
 
 impl Read for Source {
@@ -332,7 +378,7 @@ impl Read for Source {
         if self.shared.cancel.load(Relaxed) {
             return Err(io::Error::other("canceled"));
         }
-        let n = self.inner().read(buf)?;
+        let n = self.inner.read(buf)?;
         self.pos += n as u64;
         self.shared.pos.store(self.pos, Relaxed);
         Ok(n)
@@ -341,7 +387,7 @@ impl Read for Source {
 
 impl Seek for Source {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.pos = self.inner().seek(to)?;
+        self.pos = self.inner.seek(to)?;
         Ok(self.pos)
     }
 }
@@ -416,7 +462,8 @@ mod tests {
 
         // Half the height for the tone, a line for silence, and red at the
         // square wave's edges.
-        let p = w.picture(12, 8);
+        assert_eq!(w.duration(), Duration::from_millis(1500));
+        let p = w.picture(12, 8, None);
         assert_eq!((p.len(), p[0].len()), (8, 12));
         let pixels = |x: usize| -> Vec<Pixel> { p.iter().flat_map(|r| [r[x].0, r[x].1]).collect() };
         let tone = pixels(1);
@@ -427,6 +474,10 @@ mod tests {
         assert_eq!((silence[7], silence[8]), (Some(PEAK), Some(PEAK)));
         let square = pixels(10);
         assert_eq!((square[0], square[1], square[15]), (Some(CLIPPED), Some(RMS), Some(CLIPPED)));
+        // The playhead runs from top to bottom, and only there.
+        let q = w.picture(12, 8, Some(5));
+        assert!(q.iter().all(|r| r[5] == (Some(PLAYHEAD), Some(PLAYHEAD))));
+        assert!(q.iter().zip(&p).all(|(a, b)| a[..5] == b[..5] && a[6..] == b[6..]));
     }
 
     #[test]
@@ -489,6 +540,6 @@ mod tests {
         // Cut short: what's there is shown, over the whole width.
         let whole = wav(&sine(8000, 0.5), 1);
         let w = waveform(whole[..whole.len() / 2].to_vec());
-        assert!(!w.failed() && w.picture(10, 4).iter().any(|r| r[9] != (None, None)));
+        assert!(!w.failed() && w.picture(10, 4, None).iter().any(|r| r[9] != (None, None)));
     }
 }

@@ -45,6 +45,7 @@ use ui::Ui;
 #[derive(Parser)]
 #[command(
     version,
+    disable_version_flag = true,
     args_override_self = true,
     after_help = "With no files (or a directory), opens a file browser. Press F1 or ? in the viewer for keys.\n\
 Use - for standard input.\n\n\
@@ -165,6 +166,9 @@ struct Cli {
     /// Ignore the settings file
     #[arg(long)]
     no_config: bool,
+    /// Print version
+    #[arg(short = 'v', visible_short_alias = 'V', long = "version", action = clap::ArgAction::Version)]
+    _version: (),
 }
 
 /// The command line with the settings file's options put first, so the

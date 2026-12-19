@@ -92,10 +92,12 @@ fn bad_arguments_are_rejected() {
 
 #[test]
 fn info_flags() {
-    let mut c = lyst();
-    c.arg("--version");
-    let out = run(c, b"");
-    assert!(String::from_utf8_lossy(&out.stdout).contains(env!("CARGO_PKG_VERSION")));
+    for flag in ["--version", "-v", "-V"] {
+        let mut c = lyst();
+        c.arg(flag);
+        let out = run(c, b"");
+        assert!(String::from_utf8_lossy(&out.stdout).contains(env!("CARGO_PKG_VERSION")), "{flag}");
+    }
 
     let mut c = lyst();
     c.arg("--list-themes");

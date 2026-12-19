@@ -1,0 +1,5 @@
+# Commits that only reformat the code. GitHub's blame skips them; to have git
+# do so too: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format the code with cargo fmt
+c1b3b426efe3b5ee6516607b7a0224569d09a3ac

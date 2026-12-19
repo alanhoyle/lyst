@@ -1065,17 +1065,15 @@ impl App {
         !self.view.hex && self.view.wave.as_ref().is_some_and(|w| !w.failed())
     }
 
-    /// The rows the waveform takes at the top of the text area, with the
-    /// one under it, which has the buttons or is blank. A window too short
-    /// for the waveform still gets the buttons. None over a page of help.
+    /// The rows the waveform, or the view in its place, takes at the top of
+    /// the text area, with the one under it, which has the buttons or is
+    /// blank. A window too short for the waveform still gets the buttons.
+    /// None over a page of help.
     fn wave_rows(&self) -> usize {
         if !self.sound_on() || matches!(self.mode, Mode::Help { .. } | Mode::Info { .. }) {
             return 0;
         }
-        let rows = self.area_rows();
-        match crate::waveform::rows_for(self.width, rows) {
-            // These need more height than the waveform does.
-            n if n > 0 && self.scope_on() => (rows * 3 / 5).min(40) + 1,
+        match crate::waveform::rows_for(self.width, self.area_rows(), !self.chrome) {
             0 => usize::from(!self.buttons().is_empty()),
             n => n + 1,
         }
@@ -3809,22 +3807,22 @@ mod tests {
         app.resize(80, 24);
         app.truecolor = true;
 
-        // 22 rows between the bars: 7 of waveform, a blank one, the table.
+        // 22 rows between the bars: 13 of waveform, a blank one, the table.
         let s = wave_screen(&mut app);
         let line = |s: &vt100::Parser, y: u16| s.screen().contents_between(y, 0, y, 80);
         assert_eq!(line(&s, 1).trim(), "▀".repeat(40));
         assert_eq!(s.screen().cell(1, 60).unwrap().fgcolor(), vt100::Color::Rgb(230, 60, 50));
         assert!(line(&s, 1).starts_with(&" ".repeat(40)));
         // Silence is a line across the middle.
-        assert!(line(&s, 4).starts_with(&"▀".repeat(40)), "{}", line(&s, 4));
-        assert!(line(&s, 8).trim().is_empty());
-        assert!(line(&s, 9).starts_with("Section"));
-        assert_eq!(app.text_rows(), 14);
+        assert!(line(&s, 7).starts_with(&"▀".repeat(40)), "{}", line(&s, 7));
+        assert!(line(&s, 14).trim().is_empty());
+        assert!(line(&s, 15).starts_with("Section"));
+        assert_eq!(app.text_rows(), 8);
 
         // Filtering the table keeps it, and so does showing all again.
         assert!(app.set_ops(vec![Op::Sort { col: 1, desc: false }]));
         let s = wave_screen(&mut app);
-        assert!(line(&s, 1).contains('▀') && line(&s, 9).starts_with("Section"));
+        assert!(line(&s, 1).contains('▀') && line(&s, 15).starts_with("Section"));
         assert!(app.set_ops(Vec::new()));
         assert!(line(&wave_screen(&mut app), 1).contains('▀'));
 
@@ -3920,7 +3918,7 @@ mod tests {
         let s = sound_screen(&mut app);
         assert!(s.screen().contents_between(0, 0, 0, 80).contains("▶ 0:50 / 1:40"), "{}", s.screen().contents());
         // The playhead, halfway across the waveform, from top to bottom.
-        for y in 1..=7 {
+        for y in 1..=13 {
             assert_eq!(s.screen().cell(y, 40).unwrap().fgcolor(), vt100::Color::Rgb(240, 190, 60));
         }
         assert!(!app.tick(), "nothing new to draw");
@@ -3966,25 +3964,25 @@ mod tests {
             app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers })
         };
         let none = KeyModifiers::NONE;
-        let row = |app: &mut App| sound_screen(app).screen().contents_between(8, 0, 8, 80);
+        let row = |app: &mut App| sound_screen(app).screen().contents_between(14, 0, 14, 80);
         let line = row(&mut app);
         assert_eq!(line.trim(), "[ « 5s ]  [  ▶ Play  ]  [ 5s » ]");
         let first = line.chars().position(|c| c == '[').unwrap() as u16;
         let (rewind, play, forward) = (first, first + 10, first + 24);
 
         // From the start, both ends of each button, and the gaps.
-        click(&mut app, forward, 8, none);
+        click(&mut app, forward, 14, none);
         assert_eq!(told(), ["seek 5"]);
         assert!(app.playing.as_ref().unwrap().paused);
-        click(&mut app, play, 8, none);
+        click(&mut app, play, 14, none);
         assert_eq!(told(), ["play"]);
         assert_eq!(row(&mut app), line.replace(" ▶ Play ", "|| Pause"));
-        click(&mut app, play + 11, 8, none);
+        click(&mut app, play + 11, 14, none);
         assert_eq!(told(), ["pause"]);
-        click(&mut app, forward + 7, 8, KeyModifiers::SHIFT);
-        click(&mut app, rewind + 7, 8, none);
+        click(&mut app, forward + 7, 14, KeyModifiers::SHIFT);
+        click(&mut app, rewind + 7, 14, none);
         assert_eq!(told(), ["seek 35", "seek 30"]);
-        for (x, y) in [(rewind - 1, 8), (rewind + 8, 8), (play + 12, 8), (forward + 8, 8), (play, 7), (play, 9)] {
+        for (x, y) in [(rewind - 1, 14), (rewind + 8, 14), (play + 12, 14), (forward + 8, 14), (play, 13), (play, 15)] {
             click(&mut app, x, y, none);
         }
         assert!(told().is_empty());
@@ -4005,7 +4003,7 @@ mod tests {
         // Not over the help.
         app.resize(80, 24);
         app.mode = Mode::Help { scroll: 0 };
-        assert!(app.button_at(play as usize, 8).is_none());
+        assert!(app.button_at(play as usize, 14).is_none());
     }
 
     #[test]
@@ -4050,7 +4048,7 @@ mod tests {
         fake.status.borrow_mut().ended = true;
         app.tick();
         let s = sound_screen(&mut app);
-        assert!(row(&s, 9).starts_with("Section") && app.opts.sound_view == SoundView::Analyzer);
+        assert!(row(&s, 15).starts_with("Section") && app.opts.sound_view == SoundView::Analyzer);
         *fake.status.borrow_mut() = Default::default();
         press(&mut app, KeyCode::Char(' '));
         press(&mut app, KeyCode::Tab);

@@ -224,7 +224,8 @@ as it's read:
   marks full scale, where the sound may be clipped. Stereo shows the louder
   channel.
 - It needs at least 10 rows and 10 columns of text area, and is always drawn
-  with half blocks.
+  with half blocks. In the viewer it takes about three fifths of the
+  height, as do the spectrogram and the analyzer; in a preview, a third.
 
 **Playing,** in the viewer:
 

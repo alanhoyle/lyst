@@ -43,10 +43,16 @@ const PEAK: [u8; 3] = [80, 125, 155];
 const CLIPPED: [u8; 3] = [230, 60, 50];
 const PLAYHEAD: [u8; 3] = [240, 190, 60];
 
-/// How many of the text area's `rows` the waveform takes, leaving most of
-/// them to the table; none in a short or narrow one.
-pub fn rows_for(cols: usize, rows: usize) -> usize {
-    if rows < 10 || cols < 10 { 0 } else { (rows / 3).min(12) }
+/// How many of the text area's `rows` the waveform takes, leaving the rest to
+/// the table; none in a short or narrow one. The spectrogram and the analyzer
+/// take the same, so nothing moves when the view changes. A preview has only
+/// the waveform, and leaves most of its rows to the table.
+pub fn rows_for(cols: usize, rows: usize, preview: bool) -> usize {
+    match preview {
+        _ if rows < 10 || cols < 10 => 0,
+        true => (rows / 3).min(12),
+        false => (rows * 3 / 5).min(40),
+    }
 }
 
 /// The level of a stretch of sound, from 0 to 1, in its loudest channel.

@@ -226,8 +226,8 @@ Each step gets its own commit:
    - About 1% of a CPU while playing, on an Apple silicon Mac.
 4. **Optional views (done,** in `src/scope.rs`**):** the tap and ring buffer, the FFT (realfft), the
    spectrogram and the analyzer, `Tab`, and their settings.
-   - They take about three fifths of the height, where the waveform takes a
-     third: a spectrogram that low would show little.
+   - All three views take about three fifths of the height, so nothing moves
+     when the view changes. In a preview the waveform takes a third.
    - The device takes samples in bursts, so a clock works out which is being
      heard, or the views would jerk.
    - 0.25 MB more, and about 2% of a CPU while shown, on an Apple silicon

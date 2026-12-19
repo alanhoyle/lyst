@@ -19,7 +19,8 @@ what's in the sound: silence, clipping, where the loud parts are.
   file's loudness from start to end, like an audio editor's overview. It's
   drawn with half blocks, so it works everywhere, over SSH too.
 - **During playback,** a playhead moves across the waveform, with the time
-  in the status bar. The arrows seek.
+  in the status bar. The arrows seek, and so do buttons to click: rewind,
+  play/pause and fast forward.
 - **Optional views during playback:** a spectrogram, or an octave-band
   analyzer, in place of the waveform, chosen with a key or a setting.
   They're off unless chosen, and only exist while sound is playing, so
@@ -127,6 +128,20 @@ table, where an image's picture would be:
   - `Left` / `Right` while playing: seek 5 s (Shift: 30 s).
   - `Home`: back to the start.
   - Leaving the file (`X`, `[ ]`, quitting) stops playback.
+- **Buttons to click,** in the row under the waveform (blank until now):
+  `[ « 5s ]  [ ▶ Play ]  [ 5s » ]`
+  - Rewind and fast forward seek 5 s a click, as `Left` and `Right` do, and
+    30 s with Shift where the terminal passes it on. The middle one reads
+    `Pause` while playing, at the same width, so nothing moves.
+  - They do exactly what the keys do, through the same code.
+  - They're drawn in plain characters, not emoji like `⏪`, whose width
+    differs between terminals.
+  - A window too short for the waveform still gets the row of buttons.
+  - They're shown only where lyst can play: not over SSH, without a device,
+    or in a build without sound. The play key still says why. They're also
+    left out of the preview pane, which doesn't play.
+  - With the mouse off (`F9` or `--no-mouse`) they're hidden, as clicks
+    don't reach lyst. The keys work either way.
 - **The status bar** shows `▶ 1:23 / 4:05` while playing, `⏸` when
   paused.
 - **`Tab` while playing** cycles the view: waveform → spectrogram →
@@ -201,8 +216,8 @@ Each step gets its own commit:
    preview. `samples/tone.mp3` and `tone.flac` show it, though only as a
    thin line: they're steady tones at an eighth of full scale. An hour of
    FLAC takes about 3.5 s on an Apple silicon Mac.
-3. **Playback:** the local checks, play/pause, seek, stop on leaving, the
-   status bar, and the messages when it can't play.
+3. **Playback:** the local checks, play/pause, seek, the buttons, stop on
+   leaving, the status bar, and the messages when it can't play.
 4. **Optional views:** the tap and ring buffer, the FFT (realfft), the
    spectrogram and the analyzer, `Tab`, and their settings.
 5. **Docs:** the help text, a "Sound" part in `docs/reference.md`'s media
@@ -223,6 +238,9 @@ Each step gets its own commit:
   - pink noise gives roughly equal bars per octave
   - silence shows nothing
   - the band edges match the ISO centers
+- **Buttons:** a click on each does what its key does, a click beside them
+  does nothing, and they're absent when lyst can't play, in the preview and
+  with the mouse off.
 - **Playback:** CI has no sound device, so the player sits behind a small
   trait, and tests use a fake one that records play, pause, seek and stop.
   Real playback is checked by hand on macOS, and once on Windows.

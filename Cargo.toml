@@ -41,12 +41,10 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 tar = { version = "0.4.46", default-features = false }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 unicode-width = "0.2.3"
-# Only asks the terminal whether it shows images with the kitty or iTerm
-# protocol; the viewer sends the images itself.
-viuer = "0.11.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
-# Only used to signal a preprocessor's process group on Unix.
+# Signals a preprocessor's process group, looks up file owners, and waits for
+# a terminal's answer.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 

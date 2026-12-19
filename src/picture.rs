@@ -144,10 +144,7 @@ pub fn allow_graphics() {
 /// which don't pass the pictures through.
 ///
 /// On Windows kitty's isn't asked about: no Windows terminal speaks it, and
-/// viuer reads the answer to its query with the `console` crate, which on
-/// Windows hands an escape sequence back as separate keys. viuer then never
-/// sees the end of the answer and waits until a key without a character
-/// (Ctrl, PgDn, a function key) is pressed.
+/// the console hands the answer back as separate key events.
 pub fn graphics() -> Option<Graphics> {
     if !ALLOWED.load(Ordering::Relaxed) {
         return None;
@@ -155,7 +152,7 @@ pub fn graphics() -> Option<Graphics> {
     *DETECTED.get_or_init(|| {
         if std::env::var_os("TMUX").is_some() || std::env::var("TERM").is_ok_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
             None
-        } else if viuer::is_iterm_supported() {
+        } else if speaks_iterm(|name| std::env::var(name).ok()) {
             Some(Graphics::Iterm)
         } else if kitty_supported() {
             Some(Graphics::Kitty)
@@ -165,16 +162,102 @@ pub fn graphics() -> Option<Graphics> {
     })
 }
 
-/// Whether the terminal answers kitty's graphics query.
-#[cfg(not(windows))]
-fn kitty_supported() -> bool {
-    viuer::get_kitty_support() != viuer::KittySupport::None
+/// Whether the terminal is one that shows iTerm2's inline images, going by
+/// what it says it is. ssh can pass `LC_TERMINAL` on, but not
+/// `TERM_PROGRAM`. Konsole sets neither, only a variable of its own.
+fn speaks_iterm(var: impl Fn(&str) -> Option<String>) -> bool {
+    let named = |name, known: &[&str]| var(name).is_some_and(|v| known.iter().any(|k| v.contains(k)));
+    named("TERM_PROGRAM", &["iTerm", "WezTerm", "mintty", "rio", "WarpTerminal"])
+        || named("LC_TERMINAL", &["iTerm", "WezTerm", "mintty", "rio"])
+        || var("KONSOLE_VERSION").is_some_and(|v| !v.is_empty())
 }
 
-/// See `graphics`: the query would hang on Windows.
-#[cfg(windows)]
+/// Whether the terminal answers kitty's graphics query. Only in raw mode,
+/// or the answer would wait for Enter and show on the screen.
+#[cfg(unix)]
+fn kitty_supported() -> bool {
+    use std::io::IsTerminal;
+    use std::os::fd::AsFd;
+    let stdin = std::io::stdin();
+    let (mut out, wait) = (std::io::stdout(), std::time::Duration::from_secs(2));
+    if stdin.is_terminal() {
+        return ask_kitty(stdin.as_fd(), &mut out, wait);
+    }
+    // Something is piped in: the keys come from the terminal itself.
+    std::fs::File::open("/dev/tty").is_ok_and(|tty| ask_kitty(tty.as_fd(), &mut out, wait))
+}
+
+/// See `graphics`.
+#[cfg(not(unix))]
 fn kitty_supported() -> bool {
     false
+}
+
+/// Asks the terminal, by way of `out`, whether it would show a one-pixel
+/// image, and then what kind of terminal it is. Nearly all answer the
+/// second question, so that answer alone means no. One that answers
+/// neither in time is taken not to.
+#[cfg(unix)]
+fn ask_kitty(tty: std::os::fd::BorrowedFd, out: &mut impl std::io::Write, wait: std::time::Duration) -> bool {
+    use std::os::fd::AsRawFd;
+    const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+    if out.write_all(QUERY).and_then(|()| out.flush()).is_err() {
+        return false;
+    }
+    let give_up = std::time::Instant::now() + wait;
+    let mut answer = Vec::new();
+    while !answered(&answer) {
+        if !readable(tty, give_up.saturating_duration_since(std::time::Instant::now())) {
+            return false;
+        }
+        // One at a time, to leave what's typed after the answer alone.
+        let mut byte = 0u8;
+        // SAFETY: reads at most one byte into `byte`, from an open file.
+        match unsafe { libc::read(tty.as_raw_fd(), (&raw mut byte).cast(), 1) } {
+            1 => answer.push(byte),
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return false,
+        }
+    }
+    let yes = b"\x1b_Gi=31;OK";
+    answer.windows(yes.len()).any(|w| w == yes)
+}
+
+/// Whether `bytes` end with a terminal's answer to what kind it is:
+/// `ESC [ ? 62 ; 4 c`. Keys typed meanwhile may come before it.
+#[cfg(unix)]
+fn answered(bytes: &[u8]) -> bool {
+    let Some((b'c', rest)) = bytes.split_last() else { return false };
+    let numbers = rest.iter().rev().take_while(|b| b.is_ascii_digit() || **b == b';').count();
+    rest[..rest.len() - numbers].ends_with(b"\x1b[?")
+}
+
+/// Waits until there's something to read from `fd`. False if there isn't
+/// in time. (With `select`, as macOS's `poll` doesn't take `/dev/tty`.)
+#[cfg(unix)]
+fn readable(fd: std::os::fd::BorrowedFd, wait: std::time::Duration) -> bool {
+    use std::os::fd::AsRawFd;
+    let fd = fd.as_raw_fd();
+    let give_up = std::time::Instant::now() + wait;
+    if fd < 0 || fd as usize >= libc::FD_SETSIZE {
+        return false;
+    }
+    loop {
+        let left = give_up.saturating_duration_since(std::time::Instant::now());
+        let mut time = libc::timeval { tv_sec: left.as_secs() as _, tv_usec: left.subsec_micros() as _ };
+        // SAFETY: the set is zeroed (empty) before use, and `fd` fits in it.
+        let n = unsafe {
+            let mut set: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(fd, &mut set);
+            libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut time)
+        };
+        match n {
+            1.. => return true,
+            // A resize, say, interrupts it.
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted && !left.is_zero() => {}
+            _ => return false,
+        }
+    }
 }
 
 /// The size of a character cell in pixels, if the terminal says.
@@ -388,6 +471,51 @@ mod tests {
         let tall = RgbaImage::from_pixel(10, 100, Rgba([0, 0, 0, 255]));
         let p = fit(&DynamicImage::ImageRgba8(tall), 80, 10);
         assert_eq!((p.rows.len(), p.rows[0].len()), (10, 2));
+    }
+
+    #[test]
+    fn iterm_s_protocol_goes_by_the_terminal_s_name() {
+        let speaks = |name: &str, value: &str| speaks_iterm(|n| (n == name).then(|| value.to_string()));
+        for t in ["iTerm.app", "WezTerm", "mintty", "rio", "WarpTerminal"] {
+            assert!(speaks("TERM_PROGRAM", t), "{t}");
+        }
+        assert!(speaks("LC_TERMINAL", "iTerm2") && speaks("KONSOLE_VERSION", "230804"));
+        assert!(!speaks("TERM_PROGRAM", "Apple_Terminal") && !speaks("TERM_PROGRAM", "vscode"));
+        assert!(!speaks("KONSOLE_VERSION", "") && !speaks("TERM", "iTerm"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kitty_s_protocol_goes_by_the_terminal_s_answer() {
+        use std::io::{Read, Write};
+        use std::os::{fd::AsFd, unix::net::UnixStream};
+        use std::time::{Duration, Instant};
+        // A terminal that has `says` to say; what's left unread of it.
+        let ask = |says: &[u8], wait| {
+            let (mut terminal, mut keys) = UnixStream::pair().unwrap();
+            terminal.write_all(says).unwrap();
+            let mut asked = Vec::new();
+            let yes = ask_kitty(keys.as_fd(), &mut asked, Duration::from_millis(wait));
+            assert!(asked.starts_with(b"\x1b_G") && asked.ends_with(b"\x1b[c"));
+            drop(terminal);
+            let mut left = Vec::new();
+            keys.read_to_end(&mut left).unwrap();
+            (yes, left)
+        };
+        assert_eq!(ask(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;c", 5000), (true, vec![]));
+        // Keys typed before, between and after: the last are kept.
+        assert_eq!(ask(b"jc\x1b_Gi=31;OK\x1b\\\x1b[Ac\x1b[?62;52;cjk", 5000), (true, b"jk".to_vec()));
+        // Terminals without it: only the second answer, or an error.
+        assert_eq!(ask(b"\x1b[?1;2c", 5000), (false, vec![]));
+        assert_eq!(ask(b"\x1b_Gi=31;EINVAL:no\x1b\\\x1b[?62c", 5000), (false, vec![]));
+        // No answer, or half of one: it doesn't wait forever.
+        let start = Instant::now();
+        assert!(!ask(b"", 50).0 && !ask(b"\x1b_Gi=31;OK\x1b\\\x1b[?6", 50).0);
+        assert!(start.elapsed() >= Duration::from_millis(100) && start.elapsed() < Duration::from_secs(5));
+        // The terminal is gone.
+        let (terminal, keys) = UnixStream::pair().unwrap();
+        drop(terminal);
+        assert!(!ask_kitty(keys.as_fd(), &mut Vec::new(), Duration::from_secs(5)));
     }
 
     #[test]

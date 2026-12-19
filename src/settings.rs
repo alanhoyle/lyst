@@ -15,6 +15,7 @@
 
 use crate::browser::Sort;
 use crate::encoding::Encoding;
+use crate::scope::SoundView;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +83,9 @@ pub struct Settings {
     pub sort: Sort,
     pub reverse_sort: bool,
     pub hidden: bool,
+    pub sound_view: SoundView,
+    /// Set with --octave-bands; None is as many as fit.
+    pub octave_bands: Option<u8>,
 }
 
 impl Default for Settings {
@@ -103,6 +107,8 @@ impl Default for Settings {
             sort: Sort::Name,
             reverse_sort: false,
             hidden: false,
+            sound_view: SoundView::Waveform,
+            octave_bands: None,
         }
     }
 }
@@ -113,7 +119,7 @@ const MANAGED: &[&str] = &[
     "--wrap", "-w", "--no-wrap", "--numbers", "-n", "--no-numbers", "--tabs", "-t", "--encoding", "-e", "--regex",
     "-r", "--no-regex", "--no-syntax", "--highlight", "--theme", "--no-ansi", "--ansi", "--no-mouse", "--mouse",
     "--classic", "--no-classic", "--wide", "--no-wide", "--preview", "--no-preview", "--sort",
-    "--reverse-sort", "--no-reverse-sort", "--hidden", "--no-hidden",
+    "--reverse-sort", "--no-reverse-sort", "--hidden", "--no-hidden", "--sound-view", "--octave-bands",
 ];
 
 const HEADER: &str = "\
@@ -152,6 +158,12 @@ impl Settings {
         }
         if self.sort != d.sort {
             v.push(format!("--sort={}", value_name(self.sort)));
+        }
+        if self.sound_view != d.sound_view {
+            v.push(format!("--sound-view={}", value_name(self.sound_view)));
+        }
+        if let Some(n) = self.octave_bands {
+            v.push(format!("--octave-bands={n}"));
         }
         if let Some(t) = &self.theme {
             v.push(format!("--theme={t}"));

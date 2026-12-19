@@ -1,7 +1,7 @@
 # Plan: play sound files, and show their waveform
 
-Status: **steps 1 (the dependencies), 2 (the waveform) and 3 (playback) are
-done** (December 2026), but for trying playback by hand on Windows.
+Status: **steps 1 to 4 are done** (December 2026), but for trying playback by
+hand on Windows. The docs (step 5) are left.
 
 ## Problem
 
@@ -154,8 +154,9 @@ Both are fed by the sound actually being played, not by decoding the file
 a second time:
 
 - **A tap:** a small rodio `Source` wrapper copies each sample it hands to
-  the output into a lock-free ring buffer (`rtrb`, which rodio already
-  uses).
+  the output into a lock-free ring of atomics. (Not `rtrb`, as first
+  planned: it refuses new samples when it's full, and here the newest should
+  replace the oldest.)
 - **Each frame:** the drawing side takes the newest 4,096 samples (mono, the
   channels averaged), applies a Hann window and runs a real FFT (realfft).
 - **About 30 frames a second, only while playing.** lyst otherwise draws
@@ -224,8 +225,14 @@ Each step gets its own commit:
    - Seeking past the end finishes the sound; FLAC's decoder fails if
      asked to.
    - About 1% of a CPU while playing, on an Apple silicon Mac.
-4. **Optional views:** the tap and ring buffer, the FFT (realfft), the
+4. **Optional views (done,** in `src/scope.rs`**):** the tap and ring buffer, the FFT (realfft), the
    spectrogram and the analyzer, `Tab`, and their settings.
+   - They take about three fifths of the height, where the waveform takes a
+     third: a spectrogram that low would show little.
+   - The device takes samples in bursts, so a clock works out which is being
+     heard, or the views would jerk.
+   - 0.25 MB more, and about 2% of a CPU while shown, on an Apple silicon
+     Mac.
 5. **Docs:** the help text, a "Sound" part in `docs/reference.md`'s media
    section (including the Linux feature and the views), and a line in the
    README.

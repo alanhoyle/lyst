@@ -23,6 +23,7 @@ mod preprocess;
 mod rows;
 mod reformat;
 mod rtf;
+mod scope;
 mod search;
 mod settings;
 mod sound;
@@ -160,6 +161,12 @@ struct Cli {
     hidden: bool,
     #[arg(long, hide = true, overrides_with = "hidden")]
     no_hidden: bool,
+    /// What to show above a sound's details while it plays (change with Tab)
+    #[arg(long, value_enum, value_name = "VIEW", default_value_t = scope::SoundView::Waveform)]
+    sound_view: scope::SoundView,
+    /// Bands to an octave in the analyzer: 1, or 3 (the default where they fit)
+    #[arg(long, value_name = "1|3", value_parser = octave_bands)]
+    octave_bands: Option<u8>,
     /// DOS-style white-on-blue colors
     #[arg(long, overrides_with = "no_classic")]
     classic: bool,
@@ -171,6 +178,14 @@ struct Cli {
     /// Print version
     #[arg(short = 'v', visible_short_alias = 'V', long = "version", action = clap::ArgAction::Version)]
     _version: (),
+}
+
+fn octave_bands(s: &str) -> Result<u8, String> {
+    match s {
+        "1" => Ok(1),
+        "3" => Ok(3),
+        _ => Err("it's 1 or 3".into()),
+    }
 }
 
 /// The command line with the settings file's options put first, so the
@@ -260,6 +275,8 @@ fn main() -> ExitCode {
         regex: cli.regex,
         highlight,
         ansi: !cli.no_ansi,
+        sound_view: cli.sound_view,
+        octave_bands: cli.octave_bands,
     };
 
     let prefs = browser::Prefs::new(cli.wide).sorted(cli.sort).reversed(cli.reverse_sort).hidden(cli.hidden)

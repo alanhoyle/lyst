@@ -5,6 +5,7 @@ use crate::encoding::{self, AnsiStyle, Cell, CellKind, Encoding};
 use crate::highlight::{self, DocHighlighter, HlConfig, Span};
 use crate::themepick::{Pick, ThemePicker};
 use crate::rows::{self, Op};
+use crate::scope::{Scope, SoundView};
 use crate::search::{Match, Search};
 use crate::table::{Format, RowKind, TCell, Table};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -85,6 +86,8 @@ SOUND (MP3, FLAC, WAV, Ogg Vorbis, AAC), where lyst runs on this computer
   Space                     play or pause
   Left / Right              back or on 5 seconds (Shift: 30), once playing
   Home                      back to the start, once playing
+  Tab                       while playing: the waveform, a spectrogram, or an
+                            octave-band analyzer. Ctrl-S saves the choice
   Click a button            the same: « 5s, Play or Pause, 5s »
   Leaving the file stops it.
 
@@ -206,6 +209,10 @@ pub struct Options {
     pub highlight: HlConfig,
     /// Interpret ANSI color escapes when a file contains them.
     pub ansi: bool,
+    /// What's shown above a sound's details while it plays.
+    pub sound_view: SoundView,
+    /// Bands to an octave in the analyzer, if not as many as fit.
+    pub octave_bands: Option<u8>,
 }
 
 /// Options as lyst starts with none given (highlighting off), for tests.
@@ -222,6 +229,8 @@ pub(crate) fn test_options() -> Options {
         regex: false,
         highlight: HlConfig::new(false, None, None).unwrap(),
         ansi: true,
+        sound_view: SoundView::Waveform,
+        octave_bands: None,
     }
 }
 
@@ -830,6 +839,9 @@ struct Playing {
     paused: bool,
     /// Where it was when last drawn: the second and the playhead's column.
     shown: (u64, usize),
+    /// What the spectrogram and the analyzer are drawn from, once either
+    /// is shown.
+    scope: Option<Box<Scope>>,
 }
 
 /// A button under a sound's waveform.
@@ -1060,10 +1072,54 @@ impl App {
         if !self.sound_on() || matches!(self.mode, Mode::Help { .. } | Mode::Info { .. }) {
             return 0;
         }
-        match crate::waveform::rows_for(self.width, self.area_rows()) {
+        let rows = self.area_rows();
+        match crate::waveform::rows_for(self.width, rows) {
+            // These need more height than the waveform does.
+            n if n > 0 && self.scope_on() => (rows * 3 / 5).min(40) + 1,
             0 => usize::from(!self.buttons().is_empty()),
             n => n + 1,
         }
+    }
+
+    /// Whether the spectrogram or the analyzer is shown, not the waveform.
+    fn scope_on(&self) -> bool {
+        self.playing.is_some() && self.opts.sound_view != SoundView::Waveform
+    }
+
+    /// Tab: what's shown above a sound's details while it plays.
+    fn next_sound_view(&mut self) {
+        if self.playing.is_none() {
+            return self.flash("Tab changes the view while the sound plays (Space plays it)");
+        }
+        self.opts.sound_view = self.opts.sound_view.next();
+        self.flash(self.opts.sound_view.label());
+        self.normalize();
+    }
+
+    /// The spectrogram or the analyzer, in `rows` rows from screen row `y`.
+    fn draw_scope(&self, out: &mut impl Write, y: usize, rows: usize) -> io::Result<()> {
+        let Some(scope) = self.playing.as_ref().and_then(|p| p.scope.as_ref()) else {
+            return (0..rows).try_for_each(|i| self.painter().finish(out, y + i, self.theme.text));
+        };
+        let text = self.theme.gutter;
+        if self.opts.sound_view == SoundView::Spectrogram {
+            for (i, (label, row)) in scope.spectrogram(self.width, rows).iter().enumerate() {
+                let mut p = self.painter();
+                p.text(text, label);
+                crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
+                p.finish(out, y + i, self.theme.text)?;
+            }
+        } else {
+            for (i, row) in scope.analyzer(self.width, rows, self.opts.octave_bands).iter().enumerate() {
+                let mut p = self.painter();
+                for &(c, ink) in row {
+                    let style = ink.map_or(text, |c| st(crate::picture::color(c, self.truecolor), self.theme.text.bg));
+                    p.put(style, c, 1);
+                }
+                p.finish(out, y + i, self.theme.text)?;
+            }
+        }
+        Ok(())
     }
 
     /// The buttons under the waveform: each one's first column and label.
@@ -1098,8 +1154,12 @@ impl App {
             p.shown = at;
         }
         let Some(w) = &self.view.wave else { return Ok(()) };
-        let picture = w.picture(self.width, rows - 1, at.map(|(_, x)| x));
-        for y in 0..rows {
+        let scope = self.scope_on() && rows > 1;
+        let picture = if scope { Vec::new() } else { w.picture(self.width, rows - 1, at.map(|(_, x)| x)) };
+        if scope {
+            self.draw_scope(out, self.area_top(), rows - 1)?;
+        }
+        for y in if scope { rows - 1 } else { 0 }..rows {
             let mut p = self.painter();
             if let Some(row) = picture.get(y) {
                 crate::picture::paint(&mut p, row, self.truecolor, self.theme.text.bg);
@@ -1131,7 +1191,7 @@ impl App {
             // A device may have been plugged in, or out, since.
             self.playable = self.speaker.check();
             match self.playable.and_then(|()| self.speaker.open(origin)) {
-                Ok(player) => self.playing = Some(Playing { player, paused: true, shown: (0, 0) }),
+                Ok(player) => self.playing = Some(Playing { player, paused: true, shown: (0, 0), scope: None }),
                 Err(e) => self.error(e),
             }
         }
@@ -1186,6 +1246,7 @@ impl App {
         let far = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Char(' ') => self.press(Button::Play, false),
+            KeyCode::Tab => self.next_sound_view(),
             KeyCode::Left if self.playing.is_some() => self.press(Button::Rewind, far),
             KeyCode::Right if self.playing.is_some() => self.press(Button::Forward, far),
             KeyCode::Home if self.playing.is_some() => {
@@ -1209,7 +1270,17 @@ impl App {
             }
             return true;
         }
-        self.play_place().is_some_and(|at| at != p.shown)
+        let moved = self.play_place().is_some_and(|at| at != p.shown);
+        let wanted = self.scope_on();
+        let Some(p) = &mut self.playing else { return moved };
+        if !wanted {
+            p.scope = None;
+            return moved;
+        }
+        if p.scope.is_none() {
+            p.scope = p.player.tap().map(|t| Box::new(Scope::new(t)));
+        }
+        p.scope.as_mut().is_some_and(|s| s.advance(std::time::Instant::now())) || moved
     }
 
     /// Whether the waveform is still filling in.
@@ -3495,7 +3566,7 @@ impl App {
                 },
             ),
             None if self.sound_on() && self.playing.is_some() => {
-                p.text(self.theme.hint, " h Help  Space Play/Pause  ←/→ 5 s (Shift: 30 s)  Home Start  X Exit")
+                p.text(self.theme.hint, " h Help  Space Play/Pause  ←/→ 5 s (Shift: 30 s)  Home Start  Tab View  X Exit")
             }
             None if self.sound_on() && self.playable.is_ok() => {
                 p.text(self.theme.hint, " h Help  Space Play  & Filter  < > Sort  D Text  O Open in an app  X Exit")
@@ -3781,6 +3852,7 @@ mod tests {
     struct FakePlayer {
         told: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         status: std::rc::Rc<std::cell::RefCell<crate::sound::Status>>,
+        tap: Option<std::sync::Arc<crate::scope::Tap>>,
     }
 
     impl crate::sound::Player for FakePlayer {
@@ -3797,6 +3869,9 @@ mod tests {
         fn status(&self) -> crate::sound::Status {
             self.status.borrow().clone()
         }
+        fn tap(&self) -> Option<std::sync::Arc<crate::scope::Tap>> {
+            self.tap.clone()
+        }
     }
 
     /// A viewer of a 100-second sound (and of a CSV file after it) that
@@ -3810,7 +3885,7 @@ mod tests {
         let sources = vec![Source::Path(path), Source::Path(other)];
         let doc = sources[0].load().unwrap();
         let mut app = App::new(sources, 0, doc, opts());
-        let fake = FakePlayer::default();
+        let fake = FakePlayer { tap: Some(crate::scope::Tap::new()), ..Default::default() };
         let f = fake.clone();
         app.speaker = crate::sound::Speaker::fake(check, move |_| Box::new(f.clone()));
         app.check_sound();
@@ -3931,6 +4006,55 @@ mod tests {
         app.resize(80, 24);
         app.mode = Mode::Help { scroll: 0 };
         assert!(app.button_at(play as usize, 8).is_none());
+    }
+
+    #[test]
+    fn tab_changes_the_view_of_a_sound_while_it_plays() {
+        let (mut app, fake) = sound_app("views", Ok(()));
+        let press = |app: &mut App, code| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        press(&mut app, KeyCode::Tab);
+        assert!(app.message.as_ref().unwrap().0.contains("while the sound plays"));
+        assert_eq!(app.opts.sound_view, SoundView::Waveform);
+
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.message, Some(("Spectrogram".into(), false)));
+        // A 1 kHz tone at full scale.
+        let tap = fake.tap.clone().unwrap();
+        let hear = |app: &mut App| {
+            tap.set_rate(8000);
+            app.tick();
+            for i in 0..8000 {
+                tap.push((std::f32::consts::FRAC_PI_4 * i as f32).sin());
+                if i % 500 == 0 {
+                    app.tick();
+                }
+            }
+        };
+        hear(&mut app);
+        let row = |s: &vt100::Parser, y: u16| s.screen().contents_between(y, 0, y, 80);
+        let s = sound_screen(&mut app);
+        // 13 of the 22 rows, then the buttons, then the table.
+        let tone = (1..=13).find(|&y| row(&s, y).starts_with("  1k ")).expect("1k is labelled");
+        assert_ne!(s.screen().cell(tone, 79).unwrap().fgcolor(), s.screen().cell(1, 79).unwrap().fgcolor());
+        assert!(row(&s, 14).contains("|| Pause"), "{}", s.screen().contents());
+        assert!(row(&s, 15).starts_with("Section"));
+        assert_eq!(app.button_at(40, 14), Some(Button::Play));
+
+        press(&mut app, KeyCode::Tab);
+        hear(&mut app);
+        let s = sound_screen(&mut app);
+        assert!(row(&s, 1).starts_with("  0") && row(&s, 1).contains('█'), "{}", s.screen().contents());
+        assert!(row(&s, 13).contains("1k") && row(&s, 13).trim_end().ends_with("all"));
+        // Back to the waveform when it ends; the choice stays.
+        fake.status.borrow_mut().ended = true;
+        app.tick();
+        let s = sound_screen(&mut app);
+        assert!(row(&s, 9).starts_with("Section") && app.opts.sound_view == SoundView::Analyzer);
+        *fake.status.borrow_mut() = Default::default();
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.opts.sound_view, SoundView::Waveform);
     }
 
     #[test]
@@ -4062,6 +4186,8 @@ mod tests {
             regex: false,
             highlight: HlConfig::new(false, None, None).unwrap(),
             ansi: true,
+            sound_view: SoundView::Waveform,
+            octave_bands: None,
         }
     }
 

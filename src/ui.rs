@@ -176,6 +176,8 @@ impl Ui {
             sort: prefs.sort(),
             reverse_sort: prefs.reverse(),
             hidden: prefs.show_hidden(),
+            sound_view: opts.sound_view,
+            octave_bands: opts.octave_bands,
         }
     }
 
@@ -305,6 +307,8 @@ mod tests {
             regex: false,
             highlight: crate::highlight::HlConfig::new(true, None, None).unwrap(),
             ansi: true,
+            sound_view: crate::scope::SoundView::Analyzer,
+            octave_bands: Some(3),
         };
         let mut app = App::new(vec![Source::Stdin], 0, Document::from_bytes("t", b"x\n".to_vec()), opts);
         app.resize(80, 25);
@@ -320,7 +324,7 @@ mod tests {
             [
                 "--wrap", "--numbers", "--regex", "--no-syntax", "--no-mouse", "--classic", "--wide", "--preview",
                 "--tabs=4",
-                "--encoding=cp437", "--sort=size"
+                "--encoding=cp437", "--sort=size", "--sound-view=analyzer", "--octave-bands=3"
             ]
         );
     }

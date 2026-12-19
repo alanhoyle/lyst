@@ -10,7 +10,9 @@
 //! play: the static Linux binaries can't link to ALSA.
 
 use crate::archive::Origin;
+use crate::scope::Tap;
 use std::ffi::OsString;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -25,6 +27,8 @@ pub trait Player {
     fn pause(&mut self);
     fn seek(&mut self, to: Duration);
     fn status(&self) -> Status;
+    /// The samples being played, for showing what they sound like.
+    fn tap(&self) -> Option<Arc<Tap>>;
 }
 
 /// How far a sound has got.
@@ -141,7 +145,10 @@ use output::{device, open};
 mod output {
     use super::{Check, NO_DEVICE, Opened, Player, Status};
     use crate::archive::Origin;
+    use crate::scope::Tap;
     use crate::waveform::Reader;
+    use rodio::cpal::BufferSize;
+    use rodio::Source;
     use rodio::cpal::traits::HostTrait;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -171,6 +178,7 @@ mod output {
         sent: u64,
         /// The last seek: which command it was, and where to.
         seek: (u64, Duration),
+        tap: Arc<Tap>,
     }
 
     fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -184,16 +192,17 @@ mod output {
     pub fn open(origin: Origin) -> Opened {
         let (commands, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(State::default()));
-        let s = state.clone();
+        let tap = Tap::new();
+        let (s, t) = (state.clone(), tap.clone());
         std::thread::Builder::new()
             .name("sound".into())
             .spawn(move || {
-                if let Err(e) = run(&origin, &rx, &s) {
+                if let Err(e) = run(&origin, &rx, &s, &t) {
                     lock(&s).status.error.get_or_insert(e);
                 }
             })
             .map_err(|_| "Can't start a thread to play it")?;
-        Ok(Box::new(Output { commands, state, sent: 0, seek: (0, Duration::ZERO) }))
+        Ok(Box::new(Output { commands, state, sent: 0, seek: (0, Duration::ZERO), tap }))
     }
 
     impl Output {
@@ -227,10 +236,74 @@ mod output {
             }
             status
         }
+
+        fn tap(&self) -> Option<Arc<Tap>> {
+            Some(self.tap.clone())
+        }
+    }
+
+    /// A sound that copies what's played of it into a tap.
+    struct Tapped<S> {
+        sound: S,
+        tap: Arc<Tap>,
+        /// The frame being played: its channels' sum, how many have been
+        /// added, and how many there are.
+        sum: f32,
+        seen: u16,
+        channels: u16,
+    }
+
+    impl<S: Source> Iterator for Tapped<S> {
+        type Item = rodio::Sample;
+
+        fn next(&mut self) -> Option<rodio::Sample> {
+            if self.seen == 0 {
+                // They may change along the way.
+                self.channels = self.sound.channels().get();
+                self.tap.set_rate(self.sound.sample_rate().get());
+            }
+            let s = self.sound.next()?;
+            self.sum += s;
+            self.seen += 1;
+            if self.seen >= self.channels {
+                self.tap.push(self.sum / f32::from(self.channels));
+                (self.sum, self.seen) = (0.0, 0);
+            }
+            Some(s)
+        }
+    }
+
+    impl<S: Source> Source for Tapped<S> {
+        fn current_span_len(&self) -> Option<usize> {
+            self.sound.current_span_len()
+        }
+
+        fn channels(&self) -> rodio::ChannelCount {
+            self.sound.channels()
+        }
+
+        fn sample_rate(&self) -> rodio::SampleRate {
+            self.sound.sample_rate()
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            self.sound.total_duration()
+        }
+
+        fn try_seek(&mut self, to: Duration) -> Result<(), rodio::source::SeekError> {
+            self.sound.try_seek(to)?;
+            self.tap.sought();
+            Ok(())
+        }
     }
 
     /// Plays the sound as told, until it ends, fails, or is dropped.
-    fn run(origin: &Origin, commands: &mpsc::Receiver<Command>, state: &Arc<Mutex<State>>) -> Result<(), String> {
+    fn run(
+        origin: &Origin,
+        commands: &mpsc::Receiver<Command>,
+        state: &Arc<Mutex<State>>,
+        tap: &Arc<Tap>,
+    ) -> Result<(), String> {
         let failed = state.clone();
         let mut device = rodio::DeviceSinkBuilder::from_default_device()
             .map_err(|e| e.to_string())?
@@ -246,6 +319,12 @@ mod output {
             .open_sink_or_fallback()
             .map_err(|e| e.to_string())?;
         device.log_on_drop(false);
+        // Samples are asked for a buffer ahead of being heard.
+        let config = device.config();
+        tap.set_delay(match config.buffer_size() {
+            BufferSize::Fixed(frames) => Duration::from_secs_f64(f64::from(*frames) / f64::from(config.sample_rate().get())),
+            BufferSize::Default => Duration::from_millis(50),
+        });
         let player = rodio::Player::connect_new(device.mixer());
         player.pause();
         let decoder = rodio::Decoder::builder()
@@ -253,7 +332,7 @@ mod output {
             .with_byte_len(origin.len())
             .build()
             .map_err(|e| e.to_string())?;
-        player.append(decoder);
+        player.append(Tapped { sound: decoder, tap: tap.clone(), sum: 0.0, seen: 0, channels: 0 });
         loop {
             let acted = match commands.recv_timeout(NOTE) {
                 Ok(c) => {

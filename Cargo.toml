@@ -28,6 +28,8 @@ memmap2 = "0.9.12"
 nom-exif = "3.8.0"
 noodles = { version = "0.120.0", features = ["bam", "bcf", "sam", "vcf"] }
 rars = { version = "=0.13.1", default-features = false }
+# The spectrum of the sound being played.
+realfft = "3.5.1"
 regex = "1.13.2"
 regex-syntax = "0.8.12"
 ruzstd = "0.9.1"

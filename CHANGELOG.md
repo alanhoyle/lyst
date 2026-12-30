@@ -3,12 +3,14 @@
 What changed for people using lyst, newest first. Work on tests, builds and
 plans is left out. The [reference](docs/reference.md) has the details.
 
-## [Unreleased]
+## [0.10.2] - 2026-12-30
 
 ### Fixed
 
 - Malformed XLS, XLSB and ODS spreadsheets that could crash lyst or use up memory
   now give an error, and some XLS files that wouldn't open now do.
+- Updated a library with known security problems (serde_json: RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659).
 
 ## [0.10.1] - 2026-12-19
 
@@ -246,6 +248,7 @@ The first release.
   application, and works with `LESSOPEN` preprocessors.
 - Binaries for Linux, macOS and Windows.
 
+[0.10.2]: https://github.com/alanhoyle/lyst/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/alanhoyle/lyst/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/alanhoyle/lyst/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/alanhoyle/lyst/compare/v0.9.1...v0.9.2

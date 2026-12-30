@@ -3,6 +3,13 @@
 What changed for people using lyst, newest first. Work on tests, builds and
 plans is left out. The [reference](docs/reference.md) has the details.
 
+## [Unreleased]
+
+### Fixed
+
+- Malformed XLS, XLSB and ODS spreadsheets that could crash lyst or use up memory
+  now give an error, and some XLS files that wouldn't open now do.
+
 ## [0.10.1] - 2026-12-19
 
 ### Fixed

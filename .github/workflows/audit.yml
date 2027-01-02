@@ -1,0 +1,45 @@
+name: Audit
+
+# Checks Cargo.lock against the RustSec database of security advisories. Known
+# vulnerabilities fail it; unmaintained packages are only listed in the log.
+#
+# Kept apart from Build, as releases need a Build run that passed: a new
+# advisory shouldn't stop one, such as the release that fixes another.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  # Mondays, as new advisories come out with no change here.
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The project's own binary, as building it takes minutes. To update it,
+      # change the version and the checksum together.
+      - name: Install cargo-audit
+        env:
+          VERSION: 0.23.0
+          SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+        run: |
+          name="cargo-audit-x86_64-unknown-linux-musl-v$VERSION"
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 -o audit.tgz \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$VERSION/$name.tgz"
+          echo "$SHA256  audit.tgz" | sha256sum -c
+          tar xzf audit.tgz
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Audit
+        run: cargo audit
